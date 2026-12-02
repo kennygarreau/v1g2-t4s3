@@ -52,9 +52,24 @@ Email: dggameon@proton.me
 
 OR
 
-1. In releases, download the firmware binaries
-2. Load spiffs.bin as your filesystem image
+1. Download the binaries from the [firmware](./firmware) folder of the release tag you want
+2. Load littlefs.bin as your filesystem image
 3. Load firmware.bin as the board firmware
+
+With esptool, the offsets are:
+
+| File | Offset |
+|---|---|
+| bootloader.bin | 0x0 |
+| partitions.bin | 0x8000 |
+| firmware.bin | 0x10000 |
+| littlefs.bin | 0x7F0000 |
+
+```
+esptool.py --chip esp32s3 -p <PORT> -b 921600 write_flash 0x0 bootloader.bin 0x8000 partitions.bin 0x10000 firmware.bin 0x7F0000 littlefs.bin
+```
+
+Your settings are stored separately and survive a reflash. Flashing littlefs.bin replaces the web UI files **and erases saved lockouts and logs**. If you only need a firmware update, flash firmware.bin alone.
 
 # Picking a case
 
