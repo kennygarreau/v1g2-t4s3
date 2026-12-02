@@ -29,6 +29,7 @@
 #define PACKET_ID_REQSAVVYSTATUS 0x71
 #define PACKET_ID_REQVEHICLESPEED 0x73
 #define BAND_TIMEOUT_MS 500
+#define ALERT_HOLD_MS 1500   // keep the last alert on screen this long after the V1 reports it gone
 
 struct BandArrowData {
     bool laser;
@@ -128,6 +129,9 @@ extern BandState rear_state;
 void updateBandActivity(bool ka, bool k, bool x, bool laser);
 void updateArrowActivity(bool front, bool side, bool rear);
 void checkBandTimeouts();
+void noteAlertTableActive();
+void noteAlertTableEmpty();
+void processAlertHold();
 
 using alertsVectorRaw = std::vector<std::vector<uint8_t>>;
 extern std::vector<LogEntry> logHistory;
