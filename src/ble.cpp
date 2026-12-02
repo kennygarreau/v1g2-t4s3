@@ -285,7 +285,7 @@ static void notifyDisplayCallbackv2(NimBLERemoteCharacteristic* pCharacteristic,
     hasAlerts = (pData[5] != 0x00);  // 0x43: check byte 5
     alertPresent = false;
     photoAlertPresent = false;
-    muted = false;
+    // muted = false;
     // should we call the clear_inactive_bands timer instead of activeBands = 0x00
     start_clear_inactive_bands_timer();
   }
