@@ -182,7 +182,8 @@ void wifiScan() {
                 Serial.println();
 
                 if (WiFi.status() == WL_CONNECTED) {
-                    break;
+                    WiFi.scanDelete();
+                    return;
                 } else {
                     Serial.printf("Failed to connect to %s\n", cred.ssid.c_str());
                 }
