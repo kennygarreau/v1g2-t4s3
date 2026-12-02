@@ -1004,7 +1004,6 @@ void setupWebServer()
 
     server.onNotFound([](AsyncWebServerRequest *request){
         request->send(404);
-        request->client()->close(true); 
     });
 
     setupLogRoutes();
