@@ -1030,37 +1030,52 @@ void setupWebServer()
             preferences.begin("lockoutSettings", false);
 
             Serial.println("Lockout settings updated:");
+            // Keys must match loadLockoutSettings(). Out-of-range values are rejected
+            // rather than stored, so a bad request cannot leave lockouts misconfigured.
+            String rejected;
+            auto intInRange = [&](const char *field, int lo, int hi, int &out) {
+                if (!doc.containsKey(field)) return false;
+                int v = doc[field].as<int>();
+                if (!doc[field].is<int>() || v < lo || v > hi) {
+                    rejected += rejected.isEmpty() ? field : String(", ") + field;
+                    return false;
+                }
+                out = v;
+                Serial.printf("%s: %d\n", field, v);
+                return true;
+            };
+
             if (doc.containsKey("autoLockoutsEnabled")) {
                 autoLockoutSettings.enable = doc["autoLockoutsEnabled"].as<bool>();
                 Serial.println("autoLockoutsEnabled: " + String(autoLockoutSettings.enable));
-                preferences.putBool("enabled", autoLockoutSettings.enable);
+                preferences.putBool("enable", autoLockoutSettings.enable);
             }
             if (doc.containsKey("setLockoutColor")) {
                 autoLockoutSettings.setLockoutColor = doc["setLockoutColor"].as<bool>();
                 Serial.println("setLockoutColor: " + String(autoLockoutSettings.setLockoutColor));
                 preferences.putBool("setLockoutColor", autoLockoutSettings.setLockoutColor);
             }
-            if (doc.containsKey("requiredAlertCount")) {
-                autoLockoutSettings.requiredAlerts = doc["requiredAlertCount"].as<int>();
-                Serial.println("requiredAlertCount: " + String(autoLockoutSettings.requiredAlerts));
+            if (intInRange("requiredAlertCount", 2, 10, autoLockoutSettings.requiredAlerts))
                 preferences.putInt("requiredAlerts", autoLockoutSettings.requiredAlerts);
-            }
-            if (doc.containsKey("lockoutLearnTime")) {
-                autoLockoutSettings.learningTime = doc["lockoutLearnTime"].as<int>();
-                Serial.println("lockoutLearnTime: " + String(autoLockoutSettings.learningTime));
+            if (intInRange("lockoutLearnTime", 1, 168, autoLockoutSettings.learningTime))   // hours
                 preferences.putInt("learningTime", autoLockoutSettings.learningTime);
-            }
-            if (doc.containsKey("lockoutThreshold")) {
-                autoLockoutSettings.minThreshold = doc["lockoutThreshold"].as<int>();
-                Serial.println("lockoutThreshold: " + String(autoLockoutSettings.minThreshold));
+            if (intInRange("lockoutThreshold", 1, 8, autoLockoutSettings.minThreshold))     // signal bars
                 preferences.putInt("minThreshold", autoLockoutSettings.minThreshold);
-            }
+            if (intInRange("lockoutRadius", 100, 2000, autoLockoutSettings.radius))         // metres
+                preferences.putInt("lockoutRadius", autoLockoutSettings.radius);
+            if (intInRange("inactiveTime", 1, 12, autoLockoutSettings.inactiveTime))        // months
+                preferences.putInt("inactiveTime", autoLockoutSettings.inactiveTime);
             if (doc.containsKey("lockoutColor")) {
                 autoLockoutSettings.lockoutColor = hexToUint32(doc["lockoutColor"].as<String>());
                 Serial.println("lockoutColor: " + String(autoLockoutSettings.lockoutColor));
                 preferences.putUInt("lockoutColor", autoLockoutSettings.lockoutColor);
             }
             preferences.end();
+
+            if (!rejected.isEmpty()) {
+                request->send(400, "application/json", "{\"error\": \"Out of range: " + rejected + "\"}");
+                return;
+            }
 
             request->send(200, "application/json", "{\"message\": \"Lockout settings updated successfully!\"}");
     });

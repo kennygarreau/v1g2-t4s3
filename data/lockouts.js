@@ -216,3 +216,68 @@ document.addEventListener("DOMContentLoaded", function () {
     document.getElementById("exportCSV").addEventListener("click", exportToCSV);
     
 });
+
+// ---- Auto-lockout settings form ----
+// Form field id -> /lockout-settings and /updateLockoutSettings key
+const LOCKOUT_SETTING_FIELDS = {
+    enableLockouts:  { key: 'autoLockoutsEnabled', type: 'bool' },
+    minBarThreshold: { key: 'lockoutThreshold',    type: 'int' },
+    learningTime:    { key: 'lockoutLearnTime',    type: 'int' },
+    inactiveTime:    { key: 'inactiveTime',        type: 'int' },
+    requiredAlerts:  { key: 'requiredAlertCount',  type: 'int' },
+    radius:          { key: 'lockoutRadius',       type: 'int' },
+};
+
+document.addEventListener('DOMContentLoaded', () => {
+    const form = document.getElementById('settingsForm');
+    if (!form) return;
+
+    async function loadLockoutSettings() {
+        try {
+            const response = await fetch('/lockout-settings');
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const settings = await response.json();
+            for (const [id, { key }] of Object.entries(LOCKOUT_SETTING_FIELDS)) {
+                const select = document.getElementById(id);
+                if (!select || settings[key] === undefined) continue;
+                const value = String(settings[key]);
+                // A stored value the menu doesn't list (set some other way) is still shown.
+                if (![...select.options].some(o => o.value === value)) {
+                    select.add(new Option(`${value} (current)`, value));
+                }
+                select.value = value;
+            }
+        } catch (error) {
+            console.error('Failed to load lockout settings:', error);
+        }
+    }
+
+    form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const body = {};
+        for (const [id, { key, type }] of Object.entries(LOCKOUT_SETTING_FIELDS)) {
+            const select = document.getElementById(id);
+            if (!select) continue;
+            body[key] = type === 'bool' ? select.value === 'true' : parseInt(select.value, 10);
+        }
+        try {
+            const response = await fetch('/updateLockoutSettings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                alert('Error saving lockout settings: ' + (result.error || `HTTP ${response.status}`));
+                return;
+            }
+            alert('Lockout settings saved');
+            loadLockoutSettings();
+        } catch (error) {
+            console.error('Error:', error);
+            alert('Error saving lockout settings');
+        }
+    });
+
+    loadLockoutSettings();
+});

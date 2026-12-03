@@ -54,6 +54,7 @@ void loadLockoutSettings() {
   autoLockoutSettings.setLockoutColor = preferences.getBool("setLockoutColor", true);
   autoLockoutSettings.requiredAlerts = preferences.getInt("requiredAlerts", 3);
   autoLockoutSettings.radius = preferences.getInt("lockoutRadius", 800);
+  autoLockoutSettings.inactiveTime = preferences.getInt("inactiveTime", 3); // months
   preferences.end();
 }
 
