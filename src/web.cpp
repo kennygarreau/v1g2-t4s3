@@ -36,36 +36,7 @@ const char* logFieldNames[] = {
     "ts", "lat", "long", "speed", "course", "str", "dir", "freq"
 };
 
-LockoutEntry savedLockoutLocations[] = {
-    {
-        .latitude = 37.7749,
-        .longitude = -122.4194,
-        .timestamp = 1710700000,
-        .lastSeen = 1710705000,
-        .speed = 45,
-        .course = 270,
-        .strength = 75,
-        .direction = false, // Front
-        .frequency = 24125,
-        .counter = 3,
-        .active = true,
-        .entryType = false // Auto
-    },
-    {
-        .latitude = 34.0522,
-        .longitude = -118.2437,
-        .timestamp = 1710600000,
-        .lastSeen = 1710650000,
-        .speed = 60,
-        .course = 90,
-        .strength = 80,
-        .direction = true, // Rear
-        .frequency = 24150,
-        .counter = 5,
-        .active = false,
-        .entryType = true // Manual
-    }
-};
+extern std::vector<LockoutEntry> *lockoutList;
 
 // Sent in place of stored passwords; a password that comes back as this is left unchanged.
 static const char *PASSWORD_MASK = "********";
@@ -704,8 +675,11 @@ void setupWebServer()
     server.on("/lockouts", HTTP_GET, [](AsyncWebServerRequest *request) {
         JsonDocument jsonDoc;
         JsonArray lockoutArray = jsonDoc.createNestedArray("lockouts");
+        static const std::vector<LockoutEntry> noLockouts;
+        // Nothing adds lockouts yet; this needs a lock once lockouts are saved (Phase 1).
+        const std::vector<LockoutEntry> &lockouts = lockoutList ? *lockoutList : noLockouts;
     
-        for (const auto &lockout : savedLockoutLocations) {
+        for (const auto &lockout : lockouts) {
             JsonObject sectionObj = lockoutArray.createNestedObject();
     
             for (int i = 0; i < LOCKOUT_FIELD_COUNT; i++) {

@@ -8,7 +8,7 @@ document.addEventListener("DOMContentLoaded", function () {
     const filterKa = document.getElementById("filter-ka");
   
     function filterTable() {
-      const rows = document.querySelectorAll('#lockoutTable tbody tr');
+      const rows = document.querySelectorAll('#lockoutTable tbody tr[data-lat]');
   
       rows.forEach(row => {
         const isAuto = row.classList.contains('auto');
@@ -75,6 +75,17 @@ document.addEventListener("DOMContentLoaded", function () {
     function populateLockoutTable(lockoutData) {
         const tableBody = document.querySelector("#lockoutTable tbody");
         tableBody.innerHTML = "";
+
+        if (!lockoutData.length) {
+            const row = document.createElement("tr");
+            const cell = document.createElement("td");
+            cell.colSpan = document.querySelectorAll("#lockoutTable thead th").length;
+            cell.style.textAlign = "center";
+            cell.textContent = "No lockouts saved yet.";
+            row.appendChild(cell);
+            tableBody.appendChild(row);
+            return;
+        }
     
         lockoutData.forEach(entry => {
             const row = document.createElement("tr");
@@ -148,7 +159,7 @@ document.addEventListener("DOMContentLoaded", function () {
     
         tableBody.addEventListener('click', function(event) {
             const row = event.target.closest('tr');
-            if (!row || row.classList.contains('map-row')) return;
+            if (!row || !row.hasAttribute('data-lat') || row.classList.contains('map-row')) return;
     
             const lat = parseFloat(row.getAttribute('data-lat'));
             const lng = parseFloat(row.getAttribute('data-lng'));
