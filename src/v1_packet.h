@@ -3,6 +3,7 @@
 
 #include <string>
 #include <vector>
+#include <mutex>
 #include "v1_config.h"
 
 // Packet config
@@ -134,7 +135,11 @@ void noteAlertTableEmpty();
 void processAlertHold();
 
 using alertsVectorRaw = std::vector<std::vector<uint8_t>>;
+// Alert log buffer, flushed to /logs every 2 minutes. Written by the BLE task and read or
+// cleared by the web server and the system manager task: hold logHistoryMutex for every
+// access, and only briefly (copy or swap the vector out rather than doing I/O under it).
 extern std::vector<LogEntry> logHistory;
+extern std::mutex logHistoryMutex;
 
 class PacketDecoder {
 private:

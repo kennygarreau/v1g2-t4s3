@@ -128,22 +128,35 @@ void getDeviceStats() {
 }
 
 bool flushLogsToDisk(JsonDocument& doc) {
-    if (logHistory.empty()) return true;
-    
+    // Take the entries out under the lock and write them without it, so a slow flash
+    // write never holds up alert handling. Anything not written goes back in front.
+    std::vector<LogEntry> pending;
+    {
+        std::lock_guard<std::mutex> lock(logHistoryMutex);
+        pending.swap(logHistory);
+    }
+    if (pending.empty()) return true;
+
+    size_t written = 0;
+    auto restoreUnwritten = [&]() {
+        std::lock_guard<std::mutex> lock(logHistoryMutex);
+        logHistory.insert(logHistory.begin(), pending.begin() + written, pending.end());
+    };
+
     ensureLogDir();
-    String filename = getLogFilename(logHistory[0].timestamp);
+    String filename = getLogFilename(pending[0].timestamp);
     if (!filename.startsWith("/")) filename = "/" + filename;
 
     File file = LittleFS.open(filename, "a");
     if (!file) {
         Serial.println("Failed to open log file");
+        restoreUnwritten();
         return false;
     }
     
-    size_t written = 0;
-    for (size_t i = 0; i < logHistory.size(); i++) {
+    for (size_t i = 0; i < pending.size(); i++) {
         doc.clear(); // Clear memory without reallocating
-        const LogEntry& entry = logHistory[i];
+        const LogEntry& entry = pending[i];
         
         doc["ts"]   = entry.timestamp;
         doc["lat"]  = entry.latitude;
@@ -157,6 +170,7 @@ bool flushLogsToDisk(JsonDocument& doc) {
         if (serializeJson(doc, file) == 0) {
             Serial.println("Disk write error!");
             file.close();
+            restoreUnwritten();
             return false;
         }
         file.println();
@@ -166,7 +180,6 @@ bool flushLogsToDisk(JsonDocument& doc) {
     }
     
     file.close();
-    logHistory.clear();
     pruneOldLogFiles();
     
     Serial.printf("Flushed %d entries to %s\n", written, filename.c_str());
@@ -507,8 +520,12 @@ void setupLogRoutes() {
     });
 
     server.on("/api/buffer/clear", HTTP_POST, [](AsyncWebServerRequest *request) {
-        size_t clearedCount = logHistory.size();
-        logHistory.clear();
+        size_t clearedCount;
+        {
+            std::lock_guard<std::mutex> lock(logHistoryMutex);
+            clearedCount = logHistory.size();
+            logHistory.clear();
+        }
         
         JsonDocument doc;
         doc["success"] = true;
@@ -525,8 +542,13 @@ void setupLogRoutes() {
         JsonVariant root = response->getRoot();
         
         JsonArray arr = root["entries"].to<JsonArray>();
-        
-        for (const auto& entry : logHistory) {
+        std::vector<LogEntry> entries;
+        {
+            std::lock_guard<std::mutex> lock(logHistoryMutex);
+            entries = logHistory;
+        }
+
+        for (const auto& entry : entries) {
             JsonObject obj = arr.add<JsonObject>();
             obj["ts"] = entry.timestamp;
             obj["lat"] = entry.latitude;
@@ -538,8 +560,8 @@ void setupLogRoutes() {
             obj["freq"] = entry.frequency;
         }
         
-        root["count"] = logHistory.size();
-        root["capacity"] = logHistory.size();
+        root["count"] = entries.size();
+        root["capacity"] = entries.size();
         
         response->setLength();
         request->send(response);
@@ -579,7 +601,10 @@ void handleStatusRequest(AsyncWebServerRequest *request) {
         jsonDoc["totalHeap"] = stats.totalHeap / 1024;
         jsonDoc["freeHeapInKB"] = stats.freeHeap / 1024;
         jsonDoc["heapFrag"] = stats.heapFrag;
-        jsonDoc["psram_entries"] = logHistory.size();
+        {
+            std::lock_guard<std::mutex> lock(logHistoryMutex);
+            jsonDoc["psram_entries"] = logHistory.size();
+        }
         jsonDoc["psram_total_kb"] = stats.totalPsram / 1024;
         jsonDoc["psram_free_kb"] = stats.freePsram / 1024;
         jsonDoc["fs_total_kb"] = stats.totalStorageKB;
@@ -648,8 +673,13 @@ void setupWebServer()
     server.on("/logs", HTTP_GET, [](AsyncWebServerRequest *request) {
         JsonDocument jsonDoc;
         JsonArray logArray = jsonDoc.createNestedArray("logs");
-    
-        for (const auto &logItem : logHistory) {
+        std::vector<LogEntry> entries;
+        {
+            std::lock_guard<std::mutex> lock(logHistoryMutex);
+            entries = logHistory;
+        }
+
+        for (const auto &logItem : entries) {
             JsonObject sectionObj = logArray.createNestedObject();
     
             for (int i = 0; i < LOG_FIELD_COUNT; i++) {

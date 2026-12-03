@@ -17,6 +17,7 @@ uint8_t activeBands = 0;
 uint8_t lastReceivedBands = 0;
 
 std::vector<LogEntry> logHistory;
+std::mutex logHistoryMutex;
 alertsVectorRaw alertTableRaw;
 Config globalConfig;
 
@@ -423,10 +424,18 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
         }
     }
 
+    // Copy the GPS fields first so the GPS lock and the log lock are never held together.
     if (!alertsToLog.empty() && xSemaphoreTake(gpsDataMutex, pdMS_TO_TICKS(50))) {
         const uint32_t now = gpsData.rawTime;
+        const double latitude = gpsData.latitude;
+        const double longitude = gpsData.longitude;
+        const float course = gpsData.course;
+        const uint8_t speed = gpsData.speed;
+        xSemaphoreGive(gpsDataMutex);
+
         const uint32_t timeWindow = 10;
-        
+        std::lock_guard<std::mutex> lock(logHistoryMutex);
+
         for (const auto& alert : alertsToLog) {
             auto it = std::find_if(logHistory.begin(), logHistory.end(), 
                 [&alert, now, timeWindow](const LogEntry& entry) {
@@ -438,27 +447,25 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
                 // Update existing
                 if (alert.strength >= it->strength) {
                     it->strength = alert.strength;
-                    it->latitude = gpsData.latitude;
-                    it->longitude = gpsData.longitude;
+                    it->latitude = latitude;
+                    it->longitude = longitude;
                     it->timestamp = now;
                 }
             } else {
                 // Add new
                 LogEntry newEntry = {
                     now, 
-                    gpsData.latitude, 
-                    gpsData.longitude, 
+                    latitude, 
+                    longitude, 
                     alert.freqMhz,
-                    static_cast<uint8_t>(gpsData.course), 
-                    gpsData.speed,
+                    static_cast<uint8_t>(course), 
+                    speed,
                     alert.strength, 
                     alert.dir
                 };
                 logHistory.push_back(newEntry);
             }
         }
-        
-        xSemaphoreGive(gpsDataMutex);
     }
     if (alertCountValue > 1) {
     for (auto& alertData : alertDataList) {
