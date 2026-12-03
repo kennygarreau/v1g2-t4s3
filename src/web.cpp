@@ -876,8 +876,21 @@ void setupWebServer()
     });
 
     server.on("/updateFilesystem", HTTP_POST, [](AsyncWebServerRequest *request) {
-        request->send(200, "text/plain", "Filesystem updated. Rebooting...");
-        ESP.restart();
+        // Runs once the whole upload is in. Report the real result and only reboot on
+        // success, using the same delayed reboot as the firmware update so the reply
+        // reaches the browser first.
+        bool ok = !Update.hasError();
+        String message = ok
+            ? String("Filesystem updated. Rebooting...")
+            : String("Filesystem update failed: ") + Update.errorString() +
+              ". The web files may be damaged; flash littlefs.bin again over USB if pages stop loading.";
+        AsyncWebServerResponse *response = request->beginResponse(ok ? 200 : 500, "text/plain", message);
+        response->addHeader("Connection", "close");
+        request->send(response);
+        if (ok) {
+            isRebootPending = true;
+            rebootTime = millis();
+        }
         }, [](AsyncWebServerRequest *request, const String& filename, size_t index, uint8_t *data, size_t len, bool final) {
         if (!index) {
             Serial.printf("Starting filesystem update: %s\n", filename.c_str());
@@ -885,6 +898,7 @@ void setupWebServer()
                 Update.printError(Serial);
             }
         }
+        if (Update.hasError()) return; // stop writing after the first error
         if (Update.write(data, len) != len) {
             Update.printError(Serial);
         }

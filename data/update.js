@@ -26,7 +26,8 @@ function wireUpload(formId, url, progressId) {
                 // The device reports success or failure in the response text.
                 progress.textContent = xhr.responseText || 'Upload complete.';
             } else {
-                progress.textContent = 'Upload failed (HTTP ' + xhr.status + '). Please try again.';
+                // Show the device's explanation when it sends one.
+                progress.textContent = xhr.responseText || ('Upload failed (HTTP ' + xhr.status + '). Please try again.');
             }
         });
 
