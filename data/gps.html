@@ -36,6 +36,10 @@
         .obst-scale { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); margin-top: 10px; }
         .obst-scale .bar { width: 160px; height: 10px; border-radius: 5px;
             background: linear-gradient(to right, hsl(0,75%,50%), hsl(40,85%,50%), hsl(120,60%,42%)); }
+        .sky-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--text-muted); cursor: pointer; margin-bottom: 8px; }
+        .mix-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 8px 0 4px; }
+        .mix-header .mix-title { font-size: 12px; color: var(--text-muted); }
+        .mix-header select { width: auto; padding: 4px 8px; font-size: 12px; }
         @media screen and (max-width: 768px) { .sky-layout { grid-template-columns: 1fr; } }
     </style>
 </head>
@@ -101,6 +105,7 @@
             <div class="card-title">Sky View</div>
             <div class="sky-layout">
                 <div class="sky-plot-wrap">
+                    <label class="sky-toggle"><input type="checkbox" id="skyTrails" checked> Trails (last 30 min)</label>
                     <canvas id="skyPlot" aria-label="Sky plot of satellites in view"></canvas>
                 </div>
                 <div>
@@ -110,6 +115,7 @@
             </div>
             <div class="sky-legend" id="sky-legend"></div>
             <div class="gps-note">Sky plot: the center is straight overhead, the edge is the horizon, north is up.
+                Trails show each satellite's path across the sky; they build up while this page is open and are not stored.
                 Bars show signal strength (SNR, dB-Hz): above 35 is strong, under 25 is weak.</div>
         </div>
         <div class="card" id="obstCard">
@@ -130,6 +136,14 @@
         <div class="chart-container" id="gpsCharts">
             <h2>History</h2>
             <canvas id="gpsSatChart"></canvas>
+            <div class="mix-header">
+                <span class="mix-title">Satellites by constellation</span>
+                <select id="mixMode" aria-label="Constellation chart mode">
+                    <option value="used">Used in fix</option>
+                    <option value="inView">In view</option>
+                </select>
+            </div>
+            <canvas id="gpsMixChart"></canvas>
             <canvas id="gpsHdopChart"></canvas>
             <canvas id="gpsSpeedChart"></canvas>
         </div>

@@ -128,6 +128,105 @@ let snrChart;
 let gpsDisabled = false;
 let lastSats = [];
 
+// Sky trails: recent positions of each satellite, kept only in this page (not on the device).
+const TRAIL_MS = 30 * 60 * 1000;
+const TRAIL_MAX_POINTS = 240;
+const trails = new Map(); // "GPS-12" -> [{ el, az, t }]
+let showTrails = localStorage.getItem('skyTrails') !== 'off';
+
+function updateTrails(sats, now) {
+    sats.forEach(s => {
+        if (typeof s.el !== 'number' || typeof s.az !== 'number') return;
+        const key = `${s.sys}-${s.prn}`;
+        let trail = trails.get(key);
+        if (!trail) trails.set(key, trail = []);
+        const last = trail[trail.length - 1];
+        // Positions are whole degrees, so most polls repeat the last point.
+        if (!last || last.el !== s.el || last.az !== s.az) trail.push({ el: s.el, az: s.az, t: now });
+        else last.t = now;
+        if (trail.length > TRAIL_MAX_POINTS) trail.shift();
+    });
+    for (const [key, trail] of trails) {
+        while (trail.length && now - trail[0].t > TRAIL_MS) trail.shift();
+        if (!trail.length) trails.delete(key);
+    }
+}
+
+function drawTrails(ctx, toXY, now) {
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.setLineDash([]);
+    for (const [key, trail] of trails) {
+        if (trail.length < 2) continue;
+        ctx.strokeStyle = systemInfo(key.slice(0, key.lastIndexOf('-'))).color;
+        for (let i = 1; i < trail.length; i++) {
+            // Older segments fade out
+            ctx.globalAlpha = 0.1 + 0.5 * Math.max(0, 1 - (now - trail[i].t) / TRAIL_MS);
+            const [x0, y0] = toXY(trail[i - 1].el, trail[i - 1].az);
+            const [x1, y1] = toXY(trail[i].el, trail[i].az);
+            ctx.beginPath();
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
+            ctx.stroke();
+        }
+    }
+    ctx.globalAlpha = 1;
+}
+
+// Constellation mix over time, from the same /gps-sky polls.
+const MIX_MAX_POINTS = 150;
+const mixHistory = { labels: [], used: {}, inView: {} };
+let mixChart;
+let mixMode = 'used';
+
+function recordMix(sats, now) {
+    const used = {}, inView = {};
+    sats.forEach(s => {
+        inView[s.sys] = (inView[s.sys] || 0) + 1;
+        if (s.used) used[s.sys] = (used[s.sys] || 0) + 1;
+    });
+    const len = mixHistory.labels.length;
+    // A constellation seen for the first time starts at 0 for earlier points.
+    Object.keys(inView).forEach(sys => {
+        if (!mixHistory.inView[sys]) {
+            mixHistory.inView[sys] = new Array(len).fill(0);
+            mixHistory.used[sys] = new Array(len).fill(0);
+        }
+    });
+    mixHistory.labels.push(new Date(now));
+    Object.keys(mixHistory.inView).forEach(sys => {
+        mixHistory.inView[sys].push(inView[sys] || 0);
+        mixHistory.used[sys].push(used[sys] || 0);
+    });
+    if (mixHistory.labels.length > MIX_MAX_POINTS) {
+        mixHistory.labels.shift();
+        Object.keys(mixHistory.inView).forEach(sys => {
+            mixHistory.inView[sys].shift();
+            mixHistory.used[sys].shift();
+        });
+    }
+    renderMix();
+}
+
+function renderMix() {
+    if (!mixChart) return;
+    const series = mixHistory[mixMode];
+    // Same order as the legend colors; Other last.
+    const systems = Object.keys(SYSTEMS).filter(sys => series[sys]);
+    mixChart.data.labels = mixHistory.labels;
+    mixChart.data.datasets = systems.map((sys, i) => ({
+        label: sys,
+        data: series[sys],
+        borderColor: systemInfo(sys).color,
+        backgroundColor: systemInfo(sys).color + '66',
+        borderWidth: 1.5,
+        pointRadius: 0,
+        stepped: true,
+        fill: i === 0 ? 'origin' : '-1',
+    }));
+    mixChart.update();
+}
+
 function drawSkyPlot(sats) {
     const canvas = document.getElementById('skyPlot');
     if (!canvas) return;
@@ -169,6 +268,12 @@ function drawSkyPlot(sats) {
     ctx.fillText('30°', cx + 4, cy - R * 60 / 90 + 8);
     ctx.fillText('60°', cx + 4, cy - R * 30 / 90 + 8);
 
+    const toXY = (el, az) => {
+        const r = R * (90 - el) / 90, a = az * Math.PI / 180;
+        return [cx + r * Math.sin(a), cy - r * Math.cos(a)];
+    };
+    if (showTrails) drawTrails(ctx, toXY, Date.now());
+
     const placed = sats.filter(s => typeof s.el === 'number' && typeof s.az === 'number');
     if (placed.length === 0) {
         ctx.fillStyle = muted;
@@ -183,8 +288,7 @@ function drawSkyPlot(sats) {
     ctx.font = `bold ${dot < 10 ? 8 : 9}px Roboto, system-ui, sans-serif`;
     placed.forEach(s => {
         const { color } = systemInfo(s.sys);
-        const r = R * (90 - s.el) / 90, a = s.az * Math.PI / 180;
-        const x = cx + r * Math.sin(a), y = cy - r * Math.cos(a);
+        const [x, y] = toXY(s.el, s.az);
         ctx.beginPath();
         ctx.arc(x, y, dot, 0, 2 * Math.PI);
         ctx.lineWidth = 2;
@@ -265,6 +369,9 @@ async function fetchGpsSky() {
     }
     if (d.enabled === false) return;
     lastSats = d.satellites || [];
+    const now = Date.now();
+    updateTrails(lastSats, now);
+    recordMix(lastSats, now);
     drawSkyPlot(lastSats);
     updateSkyLegend(lastSats);
     updateSnrChart(lastSats);
@@ -467,6 +574,36 @@ document.addEventListener('DOMContentLoaded', function () {
                     y: { beginAtZero: true, min: 0, suggestedMax: 50, title: { display: true, text: 'SNR (dB-Hz)' } }
                 }
             }
+        });
+    }
+
+    const ctxMix = document.getElementById('gpsMixChart')?.getContext('2d');
+    if (ctxMix) {
+        const mixOptions = gpsOptions(12);
+        mixOptions.animation = false;
+        mixOptions.scales.y.stacked = true;
+        mixOptions.interaction = { mode: 'index', intersect: false };
+        mixOptions.plugins = { tooltip: { callbacks: {
+            footer: items => `Total: ${items.reduce((sum, item) => sum + item.parsed.y, 0)}`
+        } } };
+        mixChart = new Chart(ctxMix, { type: 'line', data: { labels: [], datasets: [] }, options: mixOptions });
+    }
+    const mixSelect = document.getElementById('mixMode');
+    if (mixSelect) {
+        mixSelect.value = mixMode = localStorage.getItem('mixMode') === 'inView' ? 'inView' : 'used';
+        mixSelect.addEventListener('change', () => {
+            mixMode = mixSelect.value;
+            localStorage.setItem('mixMode', mixMode);
+            renderMix();
+        });
+    }
+    const trailsBox = document.getElementById('skyTrails');
+    if (trailsBox) {
+        trailsBox.checked = showTrails;
+        trailsBox.addEventListener('change', () => {
+            showTrails = trailsBox.checked;
+            localStorage.setItem('skyTrails', showTrails ? 'on' : 'off');
+            drawSkyPlot(lastSats);
         });
     }
 
