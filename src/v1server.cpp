@@ -232,6 +232,9 @@ void setup()
 }
 
 void loop() {  
+  pollDisplayDMA();
+  int requestedBrightness = pendingBrightness.exchange(-1);
+  if (requestedBrightness >= 0) amoled.setBrightness(requestedBrightness);
   // unsigned long loopStart = millis();
   // unsigned long now = loopStart;
   

@@ -2,6 +2,7 @@
 #define WEB_H
 
 #include <Arduino.h>
+#include <atomic>
 
 enum LockoutField {
     ACTIVE,
@@ -36,6 +37,7 @@ enum LogField {
 extern AsyncWebServer server;
 extern unsigned long rebootTime;
 extern bool isRebootPending;
+extern std::atomic<int> pendingBrightness;
 extern const char *lockoutFieldNames[];
 extern const char *logFieldNames[];
 

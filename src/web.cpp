@@ -72,6 +72,7 @@ static const char *PASSWORD_MASK = "********";
 
 unsigned long rebootTime = 0;
 bool isRebootPending, usingBattery;
+std::atomic<int> pendingBrightness{-1};
 float batteryPercentage = 0.0f;
 float voltageInMv = 0.0f;
 uint16_t vBusVoltage = 0;
@@ -1081,7 +1082,8 @@ void setupWebServer()
                 settings.brightness = doc["brightness"].as<u8_t>();
                 Serial.println("brightness: " + String(settings.brightness));
                 preferences.putUInt("brightness", settings.brightness);
-                amoled.setBrightness(settings.brightness);
+                // Applied from loop(): display commands must stay on the task that owns the SPI transfers.
+                pendingBrightness.store(settings.brightness);
             }
             if (doc.containsKey("wifiMode")) {
                 int mode = doc["wifiMode"].as<int>();
