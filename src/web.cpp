@@ -314,7 +314,7 @@ static bool isSafeLogName(const String &name) {
 // ---- Single-file upload (/uploadFile) ----
 // Lets a web UI file be replaced without reflashing the whole filesystem image,
 // which would erase saved logs and lockouts. Only web asset types are accepted,
-// so data files such as lockouts.db and /logs cannot be overwritten.
+// so data files such as the /logs files cannot be overwritten.
 static File uploadFile;
 static String uploadTarget, uploadTemp, uploadError;
 static int uploadStatus = 200;
