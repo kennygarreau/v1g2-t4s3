@@ -203,8 +203,10 @@ void setup()
 
   if (settings.enableGPS) {
     Serial.println("Initializing GPS...");
+    applyTimezone(); // before gpsTask starts; afterwards changes go through requestTimezoneApply()
     gpsSerial.begin(BAUD_RATE, SERIAL_8N1, RXD, TXD);
-    xTaskCreatePinnedToCore(gpsTask, "GPSTask", 3072, NULL, 1, NULL, 1);
+    // 4 KB: timezone name lookups build Strings on this task's stack
+    xTaskCreatePinnedToCore(gpsTask, "GPSTask", 4096, NULL, 1, NULL, 1);
   }
 
   lv_obj_t * scr = lv_scr_act();

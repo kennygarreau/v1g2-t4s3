@@ -203,6 +203,17 @@ struct GPSData {
   //char localtime[16];
   uint32_t rawTime;
   uint32_t ttffMs;
+
+  // Receiver diagnostics, refreshed by gpsTask several times a second
+  char status[12];            // "no data", "searching" or "fix"
+  uint8_t fixType;            // from GSA: 0 unknown, 1 none, 2 = 2D, 3 = 3D
+  uint8_t satellitesInView;   // summed over GSV sentences of every constellation
+  uint32_t fixAgeMs;          // ms since the last position update (UINT32_MAX if none)
+  uint32_t charsProcessed;
+  uint32_t passedChecksum;
+  uint32_t failedChecksum;
+  uint32_t sentencesWithFix;
+  char tzName[8];             // local timezone abbreviation for the time shown, e.g. "EST"
 };
 
 extern GPSData gpsData;

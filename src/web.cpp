@@ -13,6 +13,7 @@
 #include "v1_fs.h"
 #include "LittleFS.h"
 #include "esp_task_wdt.h"
+#include "gps.h"
 
 constexpr size_t FLUSH_THRESHOLD = 100; // Flush at 100 entries in memory
 
@@ -699,22 +700,47 @@ void setupWebServer()
     server.on("/gps-info", HTTP_GET, [](AsyncWebServerRequest *request) {
         JsonDocument jsonDoc;
 
-        if (xSemaphoreTake(gpsDataMutex, portMAX_DELAY)) {
-            jsonDoc["latitude"] = gpsData.latitude;
-            jsonDoc["longitude"] = gpsData.longitude;
-            jsonDoc["speed"] = gpsData.speed;
-            jsonDoc["altitude"] = gpsData.altitude;
-            jsonDoc["course"] = gpsData.course;
-            jsonDoc["time"] = gpsData.time;
-            jsonDoc["date"] = gpsData.date;
-            jsonDoc["hdop"] = gpsData.hdop;
-            jsonDoc["satelliteCount"] = gpsData.satelliteCount;
-            jsonDoc["signalQuality"] = gpsData.signalQuality;
-            jsonDoc["timezone"] = settings.timezone;
-            jsonDoc["timeToFirstFix"] = gpsData.ttffMs;
-
-            xSemaphoreGive(gpsDataMutex);
+        // Short wait: the web server must not block on the GPS task.
+        if (!xSemaphoreTake(gpsDataMutex, pdMS_TO_TICKS(100))) {
+            request->send(503, "application/json", "{\"error\": \"GPS data busy, try again\"}");
+            return;
         }
+        GPSData snapshot = gpsData;
+        xSemaphoreGive(gpsDataMutex);
+
+        bool imperial = settings.unitSystem == IMPERIAL;
+
+        // Original fields (used by the Home page)
+        jsonDoc["latitude"] = snapshot.latitude;
+        jsonDoc["longitude"] = snapshot.longitude;
+        jsonDoc["speed"] = snapshot.speed;
+        jsonDoc["altitude"] = snapshot.altitude;
+        jsonDoc["course"] = snapshot.course;
+        jsonDoc["time"] = snapshot.time;
+        jsonDoc["date"] = snapshot.date;
+        jsonDoc["hdop"] = snapshot.hdop;
+        jsonDoc["satelliteCount"] = snapshot.satelliteCount;
+        jsonDoc["signalQuality"] = snapshot.signalQuality;
+        jsonDoc["timezone"] = settings.timezone;
+        jsonDoc["timeToFirstFix"] = snapshot.ttffMs;
+
+        // Receiver status and diagnostics (Status page)
+        jsonDoc["enabled"] = settings.enableGPS;
+        jsonDoc["status"] = !settings.enableGPS ? "disabled"
+                          : (snapshot.status[0] ? snapshot.status : "no data");
+        jsonDoc["fixType"] = snapshot.fixType;
+        jsonDoc["satellitesInView"] = snapshot.satellitesInView;
+        if (snapshot.fixAgeMs != UINT32_MAX) jsonDoc["fixAgeMs"] = snapshot.fixAgeMs;
+        jsonDoc["charsProcessed"] = snapshot.charsProcessed;
+        jsonDoc["passedChecksum"] = snapshot.passedChecksum;
+        jsonDoc["failedChecksum"] = snapshot.failedChecksum;
+        jsonDoc["sentencesWithFix"] = snapshot.sentencesWithFix;
+        jsonDoc["tzName"] = snapshot.tzName;
+        jsonDoc["speedUnit"] = imperial ? "mph" : "km/h";
+        jsonDoc["altitudeUnit"] = imperial ? "ft" : "m";
+        jsonDoc["lowSpeedThreshold"] = settings.lowSpeedThreshold;
+        // Mirrors the check in decodeAlertData_v2: priority alerts are muted at or below the threshold.
+        jsonDoc["lowSpeedMuteActive"] = gpsAvailable && snapshot.speed <= settings.lowSpeedThreshold;
 
         String jsonResponse;
         serializeJson(jsonDoc, jsonResponse);
@@ -1162,6 +1188,7 @@ void setupWebServer()
                 settings.timezone = doc["timezone"].as<String>();
                 Serial.println("timezone: " + settings.timezone);
                 preferences.putString("timezone", settings.timezone);
+                requestTimezoneApply(); // the GPS task picks it up, no reboot needed
             }
             preferences.end();
 
