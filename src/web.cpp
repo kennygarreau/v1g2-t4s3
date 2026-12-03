@@ -760,19 +760,13 @@ void setupWebServer()
         }
     });
 
-    server.on("/updateLockoutSettings", HTTP_POST, 
-        [](AsyncWebServerRequest *request){},
-        NULL,
-        [](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
-        
-            String body = String((char*)data).substring(0, len);
-
-            DynamicJsonDocument doc(2048);
-            DeserializationError error = deserializeJson(doc, body);
-
-            if (error) {
-                Serial.println("Failed to parse JSON");
-                request->send(400, "application/json", "{\"error\": \"Failed to parse JSON\"}");
+    // AsyncCallbackJsonWebHandler buffers the whole body (it can arrive in several
+    // TCP chunks) and parses it once; it replies 400 on bad JSON, 413 if too large.
+    auto *lockoutSettingsHandler = new AsyncCallbackJsonWebHandler("/updateLockoutSettings",
+        [](AsyncWebServerRequest *request, JsonVariant &json) {
+            JsonObject doc = json.as<JsonObject>();
+            if (doc.isNull()) {
+                request->send(400, "application/json", "{\"error\": \"Expected a JSON object\"}");
                 return;
             }
             preferences.begin("lockoutSettings", false);
@@ -812,20 +806,15 @@ void setupWebServer()
 
             request->send(200, "application/json", "{\"message\": \"Lockout settings updated successfully!\"}");
     });
+    lockoutSettingsHandler->setMethod(HTTP_POST);
+    lockoutSettingsHandler->setMaxContentLength(2048);
+    server.addHandler(lockoutSettingsHandler);
 
-    server.on("/updateSettings", HTTP_POST, 
-        [](AsyncWebServerRequest *request){},
-        NULL,
-        [](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
-        
-            String body = String((char*)data).substring(0, len);
-
-            DynamicJsonDocument doc(4096);
-            DeserializationError error = deserializeJson(doc, body);
-
-            if (error) {
-                Serial.println("Failed to parse JSON");
-                request->send(400, "application/json", "{\"error\": \"Failed to parse JSON\"}");
+    auto *settingsHandler = new AsyncCallbackJsonWebHandler("/updateSettings",
+        [](AsyncWebServerRequest *request, JsonVariant &json) {
+            JsonObject doc = json.as<JsonObject>();
+            if (doc.isNull()) {
+                request->send(400, "application/json", "{\"error\": \"Expected a JSON object\"}");
                 return;
             }
             preferences.begin("settings", false);
@@ -955,7 +944,13 @@ void setupWebServer()
                 settings.onlyDisplayBTIcon = doc["onlyDisplayBTIcon"].as<bool>();
                 Serial.println("onlyDisplayBTIcon: " + String(settings.onlyDisplayBTIcon));
                 preferences.putBool("onlyDispBTIcon", settings.onlyDisplayBTIcon);
-                clientWriteCharacteristic->writeValue((uint8_t*)Packet::reqTurnOffMainDisplay(static_cast<uint8_t>(settings.onlyDisplayBTIcon)), 7, false);
+                // Skip the write if no V1 is connected (the pointer is null before the first
+                // connect); displayReader() re-sends it on connect when turnOffDisplay is set.
+                // The packet is 8 bytes (2-byte payload + checksum + end byte).
+                if (bt_connected && clientWriteCharacteristic) {
+                    clientWriteCharacteristic->writeValue(
+                        (uint8_t*)Packet::reqTurnOffMainDisplay(settings.onlyDisplayBTIcon ? 0x01 : 0x00), 8, false);
+                }
             }
             if (doc.containsKey("turnOffDisplay")) {
                 settings.turnOffDisplay = doc["turnOffDisplay"].as<bool>();
@@ -997,6 +992,9 @@ void setupWebServer()
 
             request->send(200, "application/json", "{\"message\": \"Settings updated successfully!\"}");
     });
+    settingsHandler->setMethod(HTTP_POST);
+    settingsHandler->setMaxContentLength(8192);
+    server.addHandler(settingsHandler);
 
     server.on("/auth/discovery", HTTP_ANY, [](AsyncWebServerRequest *request){
         request->send(204);
