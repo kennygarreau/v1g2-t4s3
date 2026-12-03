@@ -285,10 +285,9 @@ static void notifyDisplayCallbackv2(NimBLERemoteCharacteristic* pCharacteristic,
   } 
   else if (packetId == 0x43) {
     hasAlerts = (pData[5] & 0x0F) != 0; // Low nibble is the alert count.
-    if (!hasAlerts) {
-      alertPresent = false;
-      photoAlertPresent = false;
-    }
+    // The last alert stays on screen for ALERT_HOLD_MS after the table empties.
+    if (hasAlerts) noteAlertTableActive();
+    else noteAlertTableEmpty();
     // muted = false;
     // Preserve the complete table while its replacement arrives.
     // Existing band timeouts handle inactivity without per-packet LVGL timers.

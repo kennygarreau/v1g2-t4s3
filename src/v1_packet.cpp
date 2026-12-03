@@ -6,6 +6,7 @@
 #include "ui/actions.h"
 #include "ui/blinking.h"
 #include <set>
+#include <atomic>
 
 std::vector<uint8_t> lastRawInfPayload;
 bool priority, junkAlert, alertPresent, muted, remoteAudio, savvy;
@@ -156,7 +157,33 @@ void updateArrowActivity(bool front, bool side, bool rear) {
     }
 }
 
+// Alert hold: the V1 drops an alert the instant the signal stops, which can be too brief to read.
+// Keep the last alert on screen for ALERT_HOLD_MS, then clear everything together.
+static std::atomic<bool> alertEndPending{false};
+static std::atomic<uint32_t> alertEndedAt{0};
+
+void noteAlertTableActive() {
+    alertEndPending = false;
+}
+
+void noteAlertTableEmpty() {
+    if (!alertPresent || alertEndPending) return;
+    alertEndedAt = millis();
+    alertEndPending = true;
+}
+
+void processAlertHold() {
+    if (!alertEndPending || millis() - alertEndedAt < ALERT_HOLD_MS) return;
+    alertEndPending = false;
+    alertPresent = false;
+    photoAlertPresent = false;
+    BandState* states[] = {&ka_state, &k_state, &x_state, &laser_state, &front_state, &side_state, &rear_state};
+    for (BandState* state : states) state->active = false;
+    for (int i = 0; i < MAX_BLINK_IMAGES; i++) disable_blinking(i);
+}
+
 void checkBandTimeouts() {
+    if (alertEndPending) return;  // held alerts keep their bands and arrows until the hold ends
     uint32_t now = millis();
 
     if (ka_state.active && (now - ka_state.last_seen_ms > BAND_TIMEOUT_MS)) {
