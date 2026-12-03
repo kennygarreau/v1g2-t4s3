@@ -629,6 +629,14 @@ void setupWebServer()
     serveCachedStaticFile(server, "/js/chart.js", "application/javascript");
     serveCachedStaticFile(server, "/js/moment.js", "application/javascript");
     serveCachedStaticFile(server, "/js/chartjs-adapter-moment.js", "application/javascript");
+    // Leaflet 1.9.4, served locally so the map pages load without internet (map tiles still need it)
+    serveCachedStaticFile(server, "/js/leaflet/leaflet.js", "application/javascript");
+    serveCachedStaticFile(server, "/js/leaflet/leaflet.css", "text/css");
+    serveCachedStaticFile(server, "/js/leaflet/images/marker-icon.png", "image/png");
+    serveCachedStaticFile(server, "/js/leaflet/images/marker-icon-2x.png", "image/png");
+    serveCachedStaticFile(server, "/js/leaflet/images/marker-shadow.png", "image/png");
+    serveCachedStaticFile(server, "/js/leaflet/images/layers.png", "image/png");
+    serveCachedStaticFile(server, "/js/leaflet/images/layers-2x.png", "image/png");
     serveStaticFile(server, "/index2.html", "text/html");
     serveStaticFile(server, "/index.html", "text/html");
     serveStaticFile(server, "/update.html", "text/html");
