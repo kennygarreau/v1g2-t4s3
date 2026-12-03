@@ -458,7 +458,7 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
                     latitude, 
                     longitude, 
                     alert.freqMhz,
-                    static_cast<uint8_t>(course), 
+                    static_cast<uint16_t>(lroundf(course) % 360), // 0-359; a uint8_t wrapped 256-359
                     speed,
                     alert.strength, 
                     alert.dir
