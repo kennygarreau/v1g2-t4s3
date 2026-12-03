@@ -66,6 +66,9 @@ LockoutEntry savedLockoutLocations[] = {
     }
 };
 
+// Sent in place of stored passwords; a password that comes back as this is left unchanged.
+static const char *PASSWORD_MASK = "********";
+
 unsigned long rebootTime = 0;
 bool isRebootPending, usingBattery;
 float batteryPercentage = 0.0f;
@@ -295,10 +298,140 @@ int countEntriesInFile(const String& filename) {
     return count;
 }
 
+// Log files are named like "20420.jsonl". Only allow plain file names so a request
+// cannot reach outside /logs (LittleFS resolves "..").
+static bool isSafeLogName(const String &name) {
+    if (name.isEmpty() || name.length() > 64 || name.indexOf("..") >= 0) return false;
+    for (size_t i = 0; i < name.length(); i++) {
+        char c = name[i];
+        if (!isalnum((unsigned char)c) && c != '.' && c != '_' && c != '-') return false;
+    }
+    return true;
+}
+
+// ---- Single-file upload (/uploadFile) ----
+// Lets a web UI file be replaced without reflashing the whole filesystem image,
+// which would erase saved logs and lockouts. Only web asset types are accepted,
+// so data files such as lockouts.db and /logs cannot be overwritten.
+static File uploadFile;
+static String uploadTarget, uploadTemp, uploadError;
+static int uploadStatus = 200;
+static size_t uploadBytes = 0;
+static AsyncWebServerRequest *uploadOwner = nullptr; // one upload at a time
+
+static bool isAllowedWebPath(const String &path) {
+    static const char *allowedExtensions[] = {".html", ".js", ".css", ".ico", ".woff2", ".png", ".svg", ".jpg"};
+    if (path.length() < 2 || path.length() > 48 || path[0] != '/') return false;
+    if (path.indexOf("..") >= 0 || path.indexOf("//") >= 0 || path.startsWith("/logs/")) return false;
+    for (size_t i = 0; i < path.length(); i++) {
+        char c = path[i];
+        if (!isalnum((unsigned char)c) && c != '.' && c != '_' && c != '-' && c != '/') return false;
+    }
+    for (const char *ext : allowedExtensions) {
+        if (path.endsWith(ext)) return true;
+    }
+    return false;
+}
+
+static void failUpload(int status, const String &message) {
+    if (uploadError.isEmpty()) {
+        uploadStatus = status;
+        uploadError = message;
+    }
+    if (uploadFile) uploadFile.close();
+    if (!uploadTemp.isEmpty()) LittleFS.remove(uploadTemp);
+}
+
+static void handleUploadChunk(AsyncWebServerRequest *request, const String &filename, size_t index,
+                              uint8_t *data, size_t len, bool final) {
+    if (!index) {
+        if (uploadOwner) return; // another upload is running; the request handler answers 409
+        uploadOwner = request;
+        uploadTarget = uploadTemp = uploadError = "";
+        uploadStatus = 200;
+        uploadBytes = 0;
+        // Clean up a half-written temp file if the browser goes away mid-upload.
+        request->onDisconnect([request]() {
+            if (uploadOwner == request) {
+                failUpload(499, "Client disconnected");
+                uploadOwner = nullptr;
+            }
+        });
+
+        // The "path" field precedes the file in the form, so it is already parsed here.
+        if (!request->hasParam("path", true)) {
+            failUpload(400, "Missing target path");
+            return;
+        }
+        uploadTarget = request->getParam("path", true)->value();
+        uploadTarget.trim();
+        if (!uploadTarget.startsWith("/")) uploadTarget = "/" + uploadTarget;
+        if (!isAllowedWebPath(uploadTarget)) {
+            failUpload(400, "Path not allowed: use a web file such as /update.js (.html .js .css .ico .woff2 .png .svg .jpg)");
+            return;
+        }
+
+        // The new file is written beside the old one before it is replaced, so both must fit.
+        size_t freeBytes = LittleFS.totalBytes() - LittleFS.usedBytes();
+        if (request->contentLength() + 8192 > freeBytes) {
+            failUpload(507, "Not enough free space on the filesystem");
+            return;
+        }
+
+        uploadTemp = uploadTarget + ".tmp";
+        uploadFile = LittleFS.open(uploadTemp, FILE_WRITE, true); // true: create parent folders
+        if (!uploadFile) {
+            failUpload(500, "Could not create " + uploadTemp);
+            return;
+        }
+        Serial.printf("File upload start: %s -> %s\n", filename.c_str(), uploadTarget.c_str());
+    }
+
+    if (uploadOwner != request || !uploadError.isEmpty()) return;
+
+    if (len && uploadFile.write(data, len) != len) {
+        failUpload(500, "Write failed (filesystem full?)");
+        return;
+    }
+    uploadBytes += len;
+
+    if (final) {
+        uploadFile.close();
+        // Swap in the new file only once it is complete, so a failed upload leaves the old page working.
+        if (LittleFS.exists(uploadTarget)) LittleFS.remove(uploadTarget);
+        if (!LittleFS.rename(uploadTemp, uploadTarget)) {
+            failUpload(500, "Could not replace " + uploadTarget);
+            return;
+        }
+        Serial.printf("File upload done: %s (%u bytes)\n", uploadTarget.c_str(), (unsigned)uploadBytes);
+    }
+}
+
+static void handleUploadRequest(AsyncWebServerRequest *request) {
+    if (uploadOwner == nullptr) {
+        request->send(400, "text/plain", "No file received");
+        return;
+    }
+    if (uploadOwner != request) {
+        request->send(409, "text/plain", "Another upload is in progress");
+        return;
+    }
+    if (uploadError.isEmpty()) {
+        request->send(200, "text/plain", "Uploaded " + uploadTarget + " (" + String(uploadBytes) + " bytes)");
+    } else {
+        request->send(uploadStatus, "text/plain", "Upload failed: " + uploadError);
+    }
+    uploadOwner = nullptr;
+}
+
 void setupLogRoutes() {
 
     server.on("/api/logs/*", HTTP_GET, [](AsyncWebServerRequest *request) {
         String path = request->url().substring(10); // removes the leading /api/logs/
+        if (!isSafeLogName(path)) {
+            request->send(400, "text/plain", "Invalid log file name");
+            return;
+        }
         String fullPath = "/logs/" + path;
 
         if (!LittleFS.exists(fullPath)) {
@@ -358,6 +491,10 @@ void setupLogRoutes() {
 
     server.on("/api/logs/*", HTTP_DELETE, [](AsyncWebServerRequest *request) {
         String path = request->url().substring(10);
+        if (!isSafeLogName(path)) {
+            request->send(400, "text/plain", "Invalid log file name");
+            return;
+        }
         String fullPath = "/logs/" + path;
 
         if (LittleFS.remove(fullPath)) {
@@ -673,7 +810,7 @@ void setupWebServer()
         displaySettingsJson["brightness"] = settings.brightness;
         displaySettingsJson["wifiMode"] = settings.wifiMode;
         displaySettingsJson["localSSID"] = settings.localSSID;
-        displaySettingsJson["localPW"] = settings.localPW;
+        displaySettingsJson["localPW"] = settings.localPW.isEmpty() ? "" : PASSWORD_MASK;
         displaySettingsJson["disableBLE"] = settings.disableBLE;
         displaySettingsJson["proxyBLE"] = settings.proxyBLE;
         displaySettingsJson["useV1LE"] = settings.useV1LE;
@@ -697,7 +834,7 @@ void setupWebServer()
         for (const auto& cred : settings.wifiCredentials) {
             JsonObject wifiObj = wifiArray.createNestedObject();
             wifiObj["ssid"] = cred.ssid;
-            wifiObj["password"] = cred.password;
+            wifiObj["password"] = cred.password.isEmpty() ? "" : PASSWORD_MASK;
         }
 
         char hexColor[8];
@@ -759,6 +896,8 @@ void setupWebServer()
             }
         }
     });
+
+    server.on("/uploadFile", HTTP_POST, handleUploadRequest, handleUploadChunk);
 
     // AsyncCallbackJsonWebHandler buffers the whole body (it can arrive in several
     // TCP chunks) and parses it once; it replies 400 on bad JSON, 413 if too large.
@@ -848,7 +987,21 @@ void setupWebServer()
             if (doc.containsKey("wifiCredentials") && doc["wifiCredentials"].is<JsonArray>()) {
                 JsonArray wifiCredentials = doc["wifiCredentials"].as<JsonArray>();
                 int networkCount = min((int)wifiCredentials.size(), MAX_WIFI_NETWORKS);
-                
+
+                // /board-info sends masked passwords, so read the stored ones before the
+                // slots are cleared; a network whose password comes back masked keeps its own.
+                std::vector<std::pair<String, String>> storedNetworks;
+                for (int i = 0; i < MAX_WIFI_NETWORKS; i++) {
+                    String ssidKey = "wifi_ssid_" + String(i);
+                    String passKey = "wifi_pass_" + String(i);
+                    if (preferences.isKey(ssidKey.c_str())) {
+                        storedNetworks.push_back({
+                            preferences.getString(ssidKey.c_str(), ""),
+                            preferences.isKey(passKey.c_str()) ? preferences.getString(passKey.c_str(), "") : String("")
+                        });
+                    }
+                }
+
                 Serial.println("Updating WiFi credentials...");
                 
                 int oldNetworkCount = preferences.getInt("networkCount", 0);
@@ -863,7 +1016,16 @@ void setupWebServer()
                     if (network.containsKey("ssid") && network.containsKey("password")) {
                         String ssid = network["ssid"].as<String>();
                         String password = network["password"].as<String>();
-            
+                        if (password == PASSWORD_MASK) {
+                            password = "";
+                            for (const auto &stored : storedNetworks) {
+                                if (stored.first == ssid) { password = stored.second; break; }
+                            }
+                            if (password.isEmpty()) {
+                                Serial.println("No stored password for " + ssid + "; saving it without one");
+                            }
+                        }
+
                         Serial.println("Storing WiFi network " + String(i) + ": " + ssid);
                         preferences.putString(("wifi_ssid_" + String(i)).c_str(), ssid);
                         preferences.putString(("wifi_pass_" + String(i)).c_str(), password);

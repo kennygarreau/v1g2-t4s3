@@ -18,7 +18,6 @@
         <a href="logs.html">Logs</a>
         <a href="#" class="active">Update</a>
     </nav>
-    <script src='https://ajax.googleapis.com/ajax/libs/jquery/3.2.1/jquery.min.js'></script>
 
     <div class="container">
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-bottom:16px;">
@@ -58,6 +57,9 @@
         <!-- Individual File Upload -->
         <div class="card">
             <div class="card-title">Upload Individual File</div>
+            <div style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">
+                Replaces one web file without erasing logs or lockouts. Allowed: .html .js .css .ico .woff2 .png .svg .jpg
+            </div>
             <form enctype="multipart/form-data" id="upload_file_form">
                 <div class="form-grid">
                     <div class="field">

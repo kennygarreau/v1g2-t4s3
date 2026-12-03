@@ -1,106 +1,46 @@
+// Uploads use plain XMLHttpRequest (no jQuery), so this page works on the
+// device's own hotspot without internet access.
+function wireUpload(formId, url, progressId) {
+    const form = document.getElementById(formId);
+    const progress = document.getElementById(progressId);
+    if (!form || !progress) return;
+
+    form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        const submit = form.querySelector('input[type="submit"]');
+        if (submit) submit.disabled = true;
+        progress.textContent = 'Starting upload...';
+
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', url);
+
+        xhr.upload.addEventListener('progress', function (evt) {
+            if (evt.lengthComputable) {
+                progress.textContent = 'Progress: ' + Math.round((evt.loaded / evt.total) * 100) + '%';
+            }
+        });
+
+        xhr.addEventListener('load', function () {
+            if (submit) submit.disabled = false;
+            if (xhr.status >= 200 && xhr.status < 300) {
+                // The device reports success or failure in the response text.
+                progress.textContent = xhr.responseText || 'Upload complete.';
+            } else {
+                progress.textContent = 'Upload failed (HTTP ' + xhr.status + '). Please try again.';
+            }
+        });
+
+        xhr.addEventListener('error', function () {
+            if (submit) submit.disabled = false;
+            progress.textContent = 'Connection lost. If the device is rebooting, wait 10 seconds and reload this page.';
+        });
+
+        xhr.send(new FormData(form));
+    });
+}
+
 document.addEventListener('DOMContentLoaded', function () {
-    // Handle Firmware Update Form
-    $('#upload_form').submit(function (e) {
-        e.preventDefault();
-        var form = $('#upload_form')[0];
-        var data = new FormData(form);
-        console.log("Form data ready, sending to /updateFirmware...");
-
-        $.ajax({
-            url: '/updateFirmware',
-            type: 'POST',
-            data: data,
-            contentType: false,
-            processData: false,
-            xhr: function () {
-                var xhr = new window.XMLHttpRequest();
-                xhr.upload.addEventListener('progress', function (evt) {
-                    if (evt.lengthComputable) {
-                        var per = evt.loaded / evt.total;
-                        console.log(`Upload progress: ${Math.round(per * 100)}%`);
-                        $('#prg').html('progress: ' + Math.round(per * 100) + '%');
-                    }
-                }, false);
-                return xhr;
-            },
-            success: function (response) {
-                console.log('Update successful:', response);
-                $('#prg').html('Update complete; device will reboot in 10 seconds!');
-            },
-            error: function (xhr, status, error) {
-                console.error('Update failed:', error);
-                $('#prg').html('Update failed. Please try again.');
-            }
-        });
-    });
-
-    // Handle Filesystem Update Form
-    $('#upload_filesystem_form').submit(function (e) {
-        e.preventDefault();
-        var form = $('#upload_filesystem_form')[0];
-        var data = new FormData(form);
-        console.log("Filesystem data ready, sending to /updateFilesystem...");
-
-        $.ajax({
-            url: '/updateFilesystem',
-            type: 'POST',
-            data: data,
-            contentType: false,
-            processData: false,
-            xhr: function () {
-                var xhr = new window.XMLHttpRequest();
-                xhr.upload.addEventListener('progress', function (evt) {
-                    if (evt.lengthComputable) {
-                        var per = evt.loaded / evt.total;
-                        console.log(`Filesystem upload progress: ${Math.round(per * 100)}%`);
-                        $('#fs_prg').html('Progress: ' + Math.round(per * 100) + '%');
-                    }
-                }, false);
-                return xhr;
-            },
-            success: function (response) {
-                console.log('Filesystem update successful:', response);
-                $('#fs_prg').html('Update complete; device will reboot in 10 seconds!');
-            },
-            error: function (xhr, status, error) {
-                console.error('Filesystem update failed:', error);
-                $('#fs_prg').html('Update failed. Please try again.');
-            }
-        });
-    });
-
-    // Handle Individual File Upload Form
-    $('#upload_file_form').submit(function (e) {
-        e.preventDefault();
-        var form = $('#upload_file_form')[0];
-        var data = new FormData(form);
-        console.log("Uploading file to /uploadFile...");
-
-        $.ajax({
-            url: '/uploadFile',
-            type: 'POST',
-            data: data,
-            contentType: false,
-            processData: false,
-            xhr: function () {
-                var xhr = new window.XMLHttpRequest();
-                xhr.upload.addEventListener('progress', function (evt) {
-                    if (evt.lengthComputable) {
-                        var per = evt.loaded / evt.total;
-                        console.log(`File upload progress: ${Math.round(per * 100)}%`);
-                        $('#file_prg').html('Progress: ' + Math.round(per * 100) + '%');
-                    }
-                }, false);
-                return xhr;
-            },
-            success: function (response) {
-                console.log('File upload successful:', response);
-                $('#file_prg').html('File uploaded successfully!');
-            },
-            error: function (xhr, status, error) {
-                console.error('File upload failed:', error);
-                $('#file_prg').html('Upload failed: ' + error);
-            }
-        });
-    });
+    wireUpload('upload_form', '/updateFirmware', 'prg');
+    wireUpload('upload_filesystem_form', '/updateFilesystem', 'fs_prg');
+    wireUpload('upload_file_form', '/uploadFile', 'file_prg');
 });

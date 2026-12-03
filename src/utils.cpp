@@ -42,7 +42,9 @@ void checkProximityForMute(double currentLat, double currentLon) {
 
         if (distance <= MUTING_RADIUS_KM) {
             Serial.println("Auto-mute activated!");
-            clientWriteCharacteristic->writeValue((uint8_t*)Packet::reqMuteOn(), 7, false);
+            if (bt_connected && clientWriteCharacteristic) {
+                clientWriteCharacteristic->writeValue((uint8_t*)Packet::reqMuteOn(), 7, false);
+            }
             return;
         }
     }
