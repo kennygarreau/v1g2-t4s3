@@ -1268,7 +1268,10 @@ void setupWebServer()
             preferences.end();
 
 
-            request->send(200, "application/json", "{\"message\": \"Settings updated successfully!\"}");
+            // Tell the page when the save needs a restart (checkReboot runs ~3 s from now)
+            request->send(200, "application/json", isRebootPending
+                ? "{\"message\": \"Settings updated successfully!\", \"reboot\": true}"
+                : "{\"message\": \"Settings updated successfully!\", \"reboot\": false}");
     });
     settingsHandler->setMethod(HTTP_POST);
     settingsHandler->setMaxContentLength(8192);

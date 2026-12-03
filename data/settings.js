@@ -207,8 +207,13 @@ document.getElementById("settingsForm").addEventListener("submit", function(even
             .then(data => {
                 console.log(data);
                 console.log(updatedSettings);
-                alert("Settings saved successfully");
-                populateBoardInfo();
+                if (data.reboot) {
+                    alert("Settings saved. The display will restart in a few seconds to apply this change; " +
+                          "reload this page once it is back.");
+                } else {
+                    alert("Settings saved successfully");
+                    populateBoardInfo();
+                }
             })
             .catch(error => {
                 console.error('Error:', error);
