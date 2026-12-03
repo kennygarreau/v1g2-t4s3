@@ -10,6 +10,7 @@
     <script src="./js/moment.js"></script>
     <script src="./js/chartjs-adapter-moment.js"></script>
     <script defer src="gps.js"></script>
+    <script defer src="gps-map.js"></script>
     <style>
         .gps-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 24px; }
         .gps-item .label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
@@ -117,6 +118,22 @@
             <div class="gps-note">Sky plot: the center is straight overhead, the edge is the horizon, north is up.
                 Trails show each satellite's path across the sky; they build up while this page is open and are not stored.
                 Bars show signal strength (SNR, dB-Hz): above 35 is strong, under 25 is weak.</div>
+        </div>
+        <div class="card" id="worldCard">
+            <div class="card-title">Ground Points</div>
+            <div class="mix-header">
+                <span class="mix-title" id="world-status"></span>
+                <select id="worldView" aria-label="Map view">
+                    <option value="globe">Globe</option>
+                    <option value="flat">World map</option>
+                </select>
+            </div>
+            <div class="sky-plot-wrap" style="max-width: 900px;">
+                <canvas id="worldMap" aria-label="Map of the points on Earth below each satellite"></canvas>
+            </div>
+            <div class="gps-note">Each dot is the point on Earth directly below a satellite (white dot: this device).
+                It is worked out from the satellite's direction and its orbit height, so it is approximate (within a
+                few hundred km). The map is built into the page and needs no internet.</div>
         </div>
         <div class="card" id="obstCard">
             <div class="card-title">Obstruction Map</div>

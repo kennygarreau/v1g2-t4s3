@@ -627,6 +627,7 @@ void setupWebServer()
     serveStaticFile(server, "/lockouts.js", "application/javascript");
     serveStaticFile(server, "/status.js", "application/javascript");
     serveStaticFile(server, "/gps.js", "application/javascript");
+    serveStaticFile(server, "/gps-map.js", "application/javascript");
     serveStaticFile(server, "/logs.js", "application/javascript");
     serveCachedStaticFile(server, "/js/chart.js", "application/javascript");
     serveCachedStaticFile(server, "/js/moment.js", "application/javascript");
