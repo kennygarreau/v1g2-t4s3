@@ -10,18 +10,6 @@
     <script src="./js/moment.js"></script>
     <script src="./js/chartjs-adapter-moment.js"></script>
     <script defer src="status.js"></script>
-    <style>
-        .gps-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 24px; }
-        .gps-item .label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
-        .gps-item .value { font-size: 15px; margin-top: 2px; }
-        .gps-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; background: #666; }
-        .gps-dot.fix { background: #00c853; }
-        .gps-dot.searching { background: #ffb300; }
-        .gps-dot.nodata { background: #e53935; }
-        .gps-warn { color: #e53935; }
-        .gps-note { font-size: 12px; color: var(--text-muted); margin-top: 10px; }
-        #gpsCharts canvas { margin-bottom: 12px; }
-    </style>
 </head>
 <body>
     <nav>
@@ -30,56 +18,11 @@
         <a href="settings.html">Configuration</a>
         <a href="lockouts.html">Lockouts</a>
         <a href="#" class="active">Status</a>
+        <a href="gps.html">GPS</a>
         <a href="logs.html">Logs</a>
         <a href="update.html">Update</a>
     </nav>
     <div class="container">
-        <div class="card" id="gpsCard">
-            <div class="card-title">GPS</div>
-            <div class="gps-grid">
-                <div class="gps-item">
-                    <div class="label">Status</div>
-                    <div class="value"><span class="gps-dot" id="gps-dot"></span><span id="gps-status">-</span></div>
-                </div>
-                <div class="gps-item">
-                    <div class="label">Satellites</div>
-                    <div class="value" id="gps-sats">-</div>
-                </div>
-                <div class="gps-item">
-                    <div class="label">Signal (HDOP)</div>
-                    <div class="value" id="gps-hdop">-</div>
-                </div>
-                <div class="gps-item">
-                    <div class="label">Position</div>
-                    <div class="value" id="gps-position">-</div>
-                </div>
-                <div class="gps-item">
-                    <div class="label">Speed / Heading</div>
-                    <div class="value" id="gps-speed">-</div>
-                </div>
-                <div class="gps-item">
-                    <div class="label">Altitude</div>
-                    <div class="value" id="gps-altitude">-</div>
-                </div>
-                <div class="gps-item">
-                    <div class="label">GPS Time</div>
-                    <div class="value" id="gps-time">-</div>
-                </div>
-                <div class="gps-item">
-                    <div class="label">First Fix</div>
-                    <div class="value" id="gps-ttff">-</div>
-                </div>
-                <div class="gps-item">
-                    <div class="label">Low-Speed Mute</div>
-                    <div class="value" id="gps-lowspeed">-</div>
-                </div>
-                <div class="gps-item">
-                    <div class="label">Receiver</div>
-                    <div class="value" id="gps-receiver">-</div>
-                </div>
-            </div>
-            <div class="gps-note" id="gps-note"></div>
-        </div>
         <div class="system-info-container">
             <h2>System Information</h2>
             <table class="system-info-table">
@@ -125,12 +68,6 @@
             <canvas id="bleChart"></canvas>
             <canvas id="wifiChart"></canvas>
             <canvas id="batteryChart"></canvas>
-        </div>
-        <div class="chart-container" id="gpsCharts">
-            <h2>GPS</h2>
-            <canvas id="gpsSatChart"></canvas>
-            <canvas id="gpsHdopChart"></canvas>
-            <canvas id="gpsSpeedChart"></canvas>
         </div>
     </div>
 </body>

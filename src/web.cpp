@@ -626,6 +626,7 @@ void setupWebServer()
     serveStaticFile(server, "/update.js", "application/javascript");
     serveStaticFile(server, "/lockouts.js", "application/javascript");
     serveStaticFile(server, "/status.js", "application/javascript");
+    serveStaticFile(server, "/gps.js", "application/javascript");
     serveStaticFile(server, "/logs.js", "application/javascript");
     serveCachedStaticFile(server, "/js/chart.js", "application/javascript");
     serveCachedStaticFile(server, "/js/moment.js", "application/javascript");
@@ -636,6 +637,7 @@ void setupWebServer()
     serveStaticFile(server, "/settings.html", "text/html");
     serveStaticFile(server, "/lockouts.html", "text/html");
     serveStaticFile(server, "/status.html", "text/html");
+    serveStaticFile(server, "/gps.html", "text/html");
     serveStaticFile(server, "/logs.html", "text/html");
     serveStaticFile(server, "/style.css", "text/css");
     serveCachedStaticFile(server, "/favicon.ico", "image/x-icon");
@@ -745,6 +747,81 @@ void setupWebServer()
         String jsonResponse;
         serializeJson(jsonDoc, jsonResponse);
         request->send(200, "application/json", jsonResponse); });
+
+    // Per-satellite data for the GPS page's sky plot and signal bars
+    server.on("/gps-sky", HTTP_GET, [](AsyncWebServerRequest *request) {
+        if (!settings.enableGPS) {
+            request->send(200, "application/json", "{\"enabled\":false,\"satellites\":[]}");
+            return;
+        }
+        std::vector<SkySat> sats(MAX_SKY_SATS);
+        int count = copySkySatellites(sats.data(), sats.size(), pdMS_TO_TICKS(100));
+        if (count < 0) {
+            request->send(503, "application/json", "{\"error\": \"GPS data busy, try again\"}");
+            return;
+        }
+
+        JsonDocument jsonDoc;
+        jsonDoc["enabled"] = true;
+        JsonArray list = jsonDoc["satellites"].to<JsonArray>();
+        for (int i = 0; i < count; i++) {
+            const SkySat &s = sats[i];
+            JsonObject o = list.add<JsonObject>();
+            o["sys"] = gnssSystemName(s.system);
+            o["prn"] = s.prn;
+            if (s.elevation >= 0) o["el"] = s.elevation;
+            if (s.azimuth >= 0) o["az"] = s.azimuth;
+            o["snr"] = s.snr;
+            o["used"] = s.used;
+        }
+
+        String jsonResponse;
+        serializeJson(jsonDoc, jsonResponse);
+        request->send(200, "application/json", jsonResponse);
+    });
+
+    // Obstruction map: average SNR by direction relative to the car. RAM only.
+    server.on("/gps-obstruction", HTTP_GET, [](AsyncWebServerRequest *request) {
+        std::vector<ObstructionCell> cells(OBST_AZ_BINS * OBST_EL_BINS);
+        uint32_t samples = 0;
+        bool recording = false;
+        if (copyObstructionMap(cells.data(), &samples, &recording, pdMS_TO_TICKS(100)) < 0) {
+            request->send(503, "application/json", "{\"error\": \"GPS data busy, try again\"}");
+            return;
+        }
+        bool imperial = settings.unitSystem == IMPERIAL;
+        // Flat arrays, azimuth-major: index = azBin * elBins + elBin. null = no readings.
+        String json;
+        json.reserve(3200);
+        json += "{\"enabled\":";
+        json += settings.enableGPS ? "true" : "false";
+        json += ",\"recording\":";
+        json += recording ? "true" : "false";
+        json += ",\"samples\":" + String(samples);
+        json += ",\"stepDeg\":" + String(OBST_STEP_DEG);
+        json += ",\"azBins\":" + String(OBST_AZ_BINS);
+        json += ",\"elBins\":" + String(OBST_EL_BINS);
+        json += ",\"minSpeed\":" + String(imperial ? OBST_MIN_SPEED_MPH : OBST_MIN_SPEED_MPH * 1.609f, 0);
+        json += ",\"speedUnit\":\"";
+        json += imperial ? "mph" : "km/h";
+        json += "\",\"snr\":[";
+        for (size_t i = 0; i < cells.size(); i++) {
+            if (i) json += ',';
+            json += cells[i].samples ? String(cells[i].snr, 1) : String("null");
+        }
+        json += "],\"n\":[";
+        for (size_t i = 0; i < cells.size(); i++) {
+            if (i) json += ',';
+            json += String(cells[i].samples);
+        }
+        json += "]}";
+        request->send(200, "application/json", json);
+    });
+
+    server.on("/gps-obstruction/reset", HTTP_POST, [](AsyncWebServerRequest *request) {
+        if (resetObstructionMap(pdMS_TO_TICKS(200))) request->send(200, "application/json", "{\"ok\":true}");
+        else request->send(503, "application/json", "{\"error\": \"GPS data busy, try again\"}");
+    });
 
     server.on("/lockout-settings", HTTP_GET, [](AsyncWebServerRequest *request) {
         JsonDocument jsonDoc;
