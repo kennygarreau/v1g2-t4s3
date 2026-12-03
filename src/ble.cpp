@@ -95,7 +95,7 @@ class ClientCallbacks : public NimBLEClientCallbacks {
     Serial.printf("BLE Connected to: %s on core %d\n", pClient->getPeerAddress().toString().c_str(), xPortGetCoreID());
     bt_connected = true;
     bleInit = true;
-    bleNotifyMutex = xSemaphoreCreateMutex();
+    if (!bleNotifyMutex) bleNotifyMutex = xSemaphoreCreateMutex(); // once: tasks may be holding it
   }
 
   void onDisconnect(NimBLEClient* pClient, int reason) override {
@@ -103,6 +103,12 @@ class ClientCallbacks : public NimBLEClientCallbacks {
                   pClient->getPeerAddress().toString().c_str(), reason);
 
     bt_connected = false;
+    // The reconnect deletes this connection's service and characteristic objects
+    // (connect(deleteAttributes = true)). Drop the pointers now, so nothing writes through
+    // a freed object before displayReader() finds the new ones.
+    clientWriteCharacteristic = nullptr;
+    infDisplayDataCharacteristic = nullptr;
+    dataRemoteService = nullptr;
     if (settings.proxyBLE) {
       NimBLEDevice::stopAdvertising();
     }
