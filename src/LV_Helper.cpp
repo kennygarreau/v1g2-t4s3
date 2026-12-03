@@ -52,18 +52,14 @@ static void touchpad_read( lv_indev_drv_t *indev_driver, lv_indev_data_t *data )
 {
     static int16_t x, y;
     
-    if (touchInterrupt) {
-        touchInterrupt = false;
+    // Poll actual contact state; an IRQ gap does not mean the finger lifted.
+    touchInterrupt = false;
 
-        uint8_t touched = static_cast<LilyGo_Display *>(indev_driver->user_data)->getPoint(&x, &y, 1);
-        if ( touched ) {
-            data->point.x = x;
-            data->point.y = y;
-            data->state = LV_INDEV_STATE_PR;
-            //return;
-        } else {
-            data->state = LV_INDEV_STATE_REL;
-        }
+    uint8_t touched = static_cast<LilyGo_Display *>(indev_driver->user_data)->getPoint(&x, &y, 1);
+    if (touched) {
+        data->point.x = x;
+        data->point.y = y;
+        data->state = LV_INDEV_STATE_PR;
     } else {
         data->state = LV_INDEV_STATE_REL;
     }
@@ -231,6 +227,9 @@ void beginLvglHelperDMA(LilyGo_Display &board, bool debug) {
         indev_drv.read_cb = touchpad_read;
         indev_drv.user_data = &board;
         indev_drv.long_press_time = 2000;
+        // Recognise shorter and slower swipes so they are not taken as a tap on the control underneath.
+        indev_drv.gesture_limit = 30;
+        indev_drv.gesture_min_velocity = 2;
         lv_indev_drv_register( &indev_drv );
     }
 
@@ -264,4 +263,3 @@ void beginLvglInputDevice(struct InputParams prams)
     }
 }
 */
-
