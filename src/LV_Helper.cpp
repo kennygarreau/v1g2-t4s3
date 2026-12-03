@@ -68,11 +68,20 @@ static void disp_flush_v2(lv_disp_drv_t *disp_drv, const lv_area_t *area, lv_col
 static void touchpad_read( lv_indev_drv_t *indev_driver, lv_indev_data_t *data )
 {
     static int16_t x, y;
-    
-    // Poll actual contact state; an IRQ gap does not mean the finger lifted.
-    touchInterrupt = false;
+    static bool fingerDown = false;
+
+    // Read the touch controller when its interrupt fires, and keep reading on every poll
+    // while a finger is down: the interrupt can pause mid-swipe, and that gap must not look
+    // like the finger lifting (PR #10). With no touch there is nothing to read; polling the
+    // controller anyway costs ~3 ms of I2C every 30 ms.
+    if (!touchInterrupt && !fingerDown) {
+        data->state = LV_INDEV_STATE_REL;
+        return;
+    }
+    touchInterrupt = false; // cleared before the read, so an edge during it is not lost
 
     uint8_t touched = static_cast<LilyGo_Display *>(indev_driver->user_data)->getPoint(&x, &y, 1);
+    fingerDown = touched != 0;
     if (touched) {
         data->point.x = x;
         data->point.y = y;
