@@ -55,6 +55,15 @@ static void blink_toggle_cb(lv_timer_t *timer) {
         return;
     }
 
+    // The alert has ended: stop instead of flashing on an otherwise idle screen.
+    if (!get_var_alertPresent()) {
+        blink_enabled[index] = false;
+        blink_toggle_timers[index] = NULL;
+        if (blink_images[index]) lv_obj_add_flag(blink_images[index], LV_OBJ_FLAG_HIDDEN);
+        lv_timer_del(timer);
+        return;
+    }
+
     lv_obj_t *obj = blink_images[index];
     if (obj) {
         bool is_hidden = lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN);
