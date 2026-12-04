@@ -267,3 +267,70 @@ void serviceLockoutTracking(bool alertsEnded) {
     }
     if (changed) saveLockouts();
 }
+
+// ---- Backup and restore ----
+
+static const uint32_t LOCKOUT_RESTORE_MAX = 2000;  // records; far more than anyone collects
+
+size_t lockoutBackupMaxBytes() {
+    return sizeof(LockoutFileHeader) + LOCKOUT_RESTORE_MAX * sizeof(LockoutEntry);
+}
+
+std::vector<uint8_t> lockoutBackup() {
+    std::vector<LockoutEntry> snapshot = copyLockouts();
+    LockoutFileHeader header = {LOCKOUT_MAGIC, LOCKOUT_VERSION, sizeof(LockoutEntry), (uint32_t)snapshot.size()};
+    std::vector<uint8_t> image(sizeof(header) + snapshot.size() * sizeof(LockoutEntry));
+    memcpy(image.data(), &header, sizeof(header));
+    if (!snapshot.empty()) {
+        memcpy(image.data() + sizeof(header), snapshot.data(), snapshot.size() * sizeof(LockoutEntry));
+    }
+    return image;
+}
+
+bool restoreLockouts(const uint8_t *data, size_t length, String &error, size_t &count) {
+    count = 0;
+    LockoutFileHeader header;
+    if (length < sizeof(header)) {
+        error = "Not a lockout backup (too short)";
+        return false;
+    }
+    memcpy(&header, data, sizeof(header));
+    if (header.magic != LOCKOUT_MAGIC) {
+        error = "Not a lockout backup";
+        return false;
+    }
+    if (header.version != LOCKOUT_VERSION || header.recordSize != sizeof(LockoutEntry)) {
+        error = "This backup is from a different firmware version and cannot be read";
+        return false;
+    }
+    if (header.count > LOCKOUT_RESTORE_MAX || length != sizeof(header) + header.count * sizeof(LockoutEntry)) {
+        error = "The backup is damaged (its size does not match its contents)";
+        return false;
+    }
+
+    std::vector<LockoutEntry> restored(header.count);
+    if (header.count) memcpy(restored.data(), data + sizeof(header), header.count * sizeof(LockoutEntry));
+    for (size_t i = 0; i < restored.size(); i++) {
+        const LockoutEntry &e = restored[i];
+        if (!lockoutBandBit(e.band) || !(fabs(e.latitude) <= 90) || !(fabs(e.longitude) <= 180)) {
+            error = "The backup is damaged (lockout " + String(i + 1) + " is not valid)";
+            return false;
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(lockoutsMutex);
+        lockouts.swap(restored);
+    }
+    {
+        std::lock_guard<std::mutex> lock(tracksMutex);
+        tracks.clear();  // they point at lockouts that are gone
+    }
+    count = header.count;
+    if (!saveLockouts()) {
+        error = "Restored, but saving to flash failed; the lockouts are lost at the next restart";
+        return false;
+    }
+    Serial.printf("Lockouts: restored %u from a backup\n", (unsigned)count);
+    return true;
+}

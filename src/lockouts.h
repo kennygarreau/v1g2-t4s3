@@ -44,6 +44,14 @@ bool deleteLockout(size_t index, uint32_t timestamp);
 bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqMhz,
                  int radiusMeters, int toleranceMhz);
 
+// Backup and restore (Update page). A backup is the /lockouts.bin image: header and records.
+std::vector<uint8_t> lockoutBackup();
+// Largest backup a restore accepts.
+size_t lockoutBackupMaxBytes();
+// Replace every lockout with the ones in a backup image and save. On failure nothing changes
+// and error says why. count: how many lockouts were restored.
+bool restoreLockouts(const uint8_t *data, size_t length, String &error, size_t &count);
+
 // Placing a new manual lockout. A long-press saves the lockout where the car is; the alert is
 // then followed until it ends, and the lockout is moved to the middle of the stretch where the
 // alert was strongest, which is closer to the source.

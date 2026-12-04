@@ -398,6 +398,55 @@ static void handleUploadChunk(AsyncWebServerRequest *request, const String &file
     }
 }
 
+// ---- Lockout restore (/api/lockouts-restore) ----
+// The backup is small, so it is collected in memory, checked, and only then replaces the list.
+static std::vector<uint8_t> restoreData;
+static String restoreError;
+static AsyncWebServerRequest *restoreOwner = nullptr;  // one restore at a time
+
+static void handleRestoreChunk(AsyncWebServerRequest *request, const String &filename, size_t index,
+                               uint8_t *data, size_t len, bool final) {
+    if (!index) {
+        if (restoreOwner) return;  // the request handler answers 409
+        restoreOwner = request;
+        restoreData.clear();
+        restoreError = "";
+        request->onDisconnect([request]() {
+            if (restoreOwner == request) {
+                restoreOwner = nullptr;
+                restoreData.clear();
+                restoreData.shrink_to_fit();
+            }
+        });
+    }
+    if (restoreOwner != request || !restoreError.isEmpty()) return;
+    if (restoreData.size() + len > lockoutBackupMaxBytes()) {
+        restoreError = "The file is too large to be a lockout backup";
+        restoreData.clear();
+        return;
+    }
+    restoreData.insert(restoreData.end(), data, data + len);
+}
+
+static void handleRestoreRequest(AsyncWebServerRequest *request) {
+    if (restoreOwner == nullptr) {
+        request->send(400, "text/plain", "No file received");
+        return;
+    }
+    if (restoreOwner != request) {
+        request->send(409, "text/plain", "Another restore is in progress");
+        return;
+    }
+    size_t count = 0;
+    String error = restoreError;
+    bool ok = error.isEmpty() && restoreLockouts(restoreData.data(), restoreData.size(), error, count);
+    restoreData.clear();
+    restoreData.shrink_to_fit();
+    restoreOwner = nullptr;
+    if (ok) request->send(200, "text/plain", "Restored " + String(count) + (count == 1 ? " lockout" : " lockouts"));
+    else request->send(400, "text/plain", "Restore failed: " + error);
+}
+
 static void handleUploadRequest(AsyncWebServerRequest *request) {
     if (uploadOwner == nullptr) {
         request->send(400, "text/plain", "No file received");
@@ -1172,6 +1221,25 @@ void setupWebServer()
     lockoutDeleteHandler->setMethod(HTTP_POST);
     lockoutDeleteHandler->setMaxContentLength(256);
     server.addHandler(lockoutDeleteHandler);
+
+    // Update page: back up and restore the lockout list. Not under /lockouts/: the GET route
+    // for /lockouts also answers /lockouts/<anything>.
+    server.on("/api/lockouts-backup", HTTP_GET, [](AsyncWebServerRequest *request) {
+        // A byte-buffer response would read the buffer after this handler returns, so the
+        // filler below owns its copy until the last byte is sent.
+        auto image = std::make_shared<std::vector<uint8_t>>(lockoutBackup());
+        AsyncWebServerResponse *response = request->beginResponse("application/octet-stream", image->size(),
+            [image](uint8_t *buffer, size_t maxLen, size_t index) -> size_t {
+                if (index >= image->size()) return 0;
+                size_t n = std::min(maxLen, image->size() - index);
+                memcpy(buffer, image->data() + index, n);
+                return n;
+            });
+        response->addHeader("Content-Disposition", "attachment; filename=\"lockouts.bin\"");
+        response->addHeader("Cache-Control", "no-store");
+        request->send(response);
+    });
+    server.on("/api/lockouts-restore", HTTP_POST, handleRestoreRequest, handleRestoreChunk);
 
     auto *settingsHandler = new AsyncCallbackJsonWebHandler("/updateSettings",
         [](AsyncWebServerRequest *request, JsonVariant &json) {
