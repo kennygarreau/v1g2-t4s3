@@ -97,7 +97,12 @@ void getDeviceStats() {
     stats.heapFrag = (stats.freeHeap > 0) ? (100 - (largestBlock * 100 / stats.freeHeap)) : 0;
 }
 
-bool flushLogsToDisk(JsonDocument& doc) {
+bool flushLogsToDisk(JsonDocument& doc, size_t *flushedCount = nullptr) {
+    // One flush at a time: the 2-minute timer and the Logs page button append to the same file.
+    static std::mutex flushMutex;
+    std::lock_guard<std::mutex> flushLock(flushMutex);
+    if (flushedCount) *flushedCount = 0;
+
     // Take the entries out under the lock and write them without it, so a slow flash
     // write never holds up alert handling. Anything not written goes back in front.
     std::vector<LogEntry> pending;
@@ -153,6 +158,7 @@ bool flushLogsToDisk(JsonDocument& doc) {
     pruneOldLogFiles();
     
     Serial.printf("Flushed %d entries to %s\n", written, filename.c_str());
+    if (flushedCount) *flushedCount = written;
     return true;
 }
 
@@ -460,19 +466,23 @@ void setupLogRoutes() {
         request->send(200, "application/json", response);
     });
 
-    /*
+    // Logs page "Flush" button: save the in-memory buffer now instead of at the next 2-minute flush.
     server.on("/api/flush", HTTP_POST, [](AsyncWebServerRequest *request) {
-        bool success = flushLogsToDisk();
+        JsonDocument entryDoc;
+        size_t flushed = 0;
+        bool success = flushLogsToDisk(entryDoc, &flushed);
 
         JsonDocument doc;
         doc["success"] = success;
-        doc["message"] = success ? "logs flushed successfully" : "Flush failed";
+        doc["flushed"] = flushed;
+        doc["message"] = !success ? "Flush failed; the entries are still in the buffer"
+                       : flushed ? "Saved " + String(flushed) + " entries to the log file"
+                       : String("Nothing to save: the buffer is empty");
 
         String response;
         serializeJson(doc, response);
         request->send(success ? 200 : 500, "application/json", response);
     });
-    */
 
     server.on("/api/logs/*", HTTP_DELETE, [](AsyncWebServerRequest *request) {
         String path = request->url().substring(10);
