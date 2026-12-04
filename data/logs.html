@@ -8,7 +8,7 @@
     <link rel="stylesheet" href="style.css">
     <link rel="stylesheet" href="/js/leaflet/leaflet.css">
     <script defer src="/js/leaflet/leaflet.js"></script>
-    <script src="logs.js"></script>
+    <script defer src="logs.js"></script>
 </head>
 <body>
     <nav>
@@ -24,40 +24,21 @@
 
     <div class="container">
 
-        <div class="status" id="status">
-            <div class="status-grid">
-                <div class="stat">
-                    <div class="stat-label">PSRAM Buffer</div>
-                    <div class="stat-value" id="psram-entries">-</div>
-                </div>
-                <div class="stat">
-                    <div class="stat-label">Free PSRAM</div>
-                    <div class="stat-value" id="psram-free">-</div>
-                </div>
-                <div class="stat">
-                    <div class="stat-label">Storage Used</div>
-                    <div class="stat-value" id="fs-used">-</div>
+        <!-- Recent alerts: today's and yesterday's files plus alerts not saved yet -->
+        <div class="card" style="padding:0; overflow:hidden;">
+            <div class="section-header">
+                <span class="section-title">Recent Alerts</span>
+                <div style="display:flex; gap:8px; align-items:center;">
+                    <select id="recent-window" style="width:auto;">
+                        <option value="1">Last hour</option>
+                        <option value="4">Last 4 hours</option>
+                        <option value="8">Last 8 hours</option>
+                        <option value="24">Last 24 hours</option>
+                    </select>
+                    <button class="btn btn-ghost" id="recent-refresh" style="padding:5px 12px; font-size:12px;">Refresh</button>
                 </div>
             </div>
-            <button class="btn btn-primary" onclick="flushLogs()">Flush PSRAM to Disk</button>
-            <button class="btn btn-ghost" onclick="clearBuffer()" style="margin-left:8px;">Clear Buffer</button>
-        </div>
-
-        <div class="tabs">
-            <div class="tab active" onclick="switchTab('live')">
-                Live Buffer <span class="live-badge">LIVE</span>
-            </div>
-            <div class="tab" onclick="switchTab('saved')">
-                Saved Files
-            </div>
-        </div>
-
-        <!-- Live Buffer Tab -->
-        <div id="live-tab" class="tab-content active">
-            <p style="color: var(--text-muted); font-size: 13px; margin: 12px 0 0;">
-                Auto-refreshes every 2 seconds. Click any entry to view on map.
-            </p>
-            <div id="buffer-container">
+            <div style="overflow-x:auto;">
                 <table class="log-table">
                     <thead>
                         <tr>
@@ -71,20 +52,20 @@
                             <th>Direction</th>
                         </tr>
                     </thead>
-                    <tbody id="buffer-tbody">
-                        <tr>
-                            <td colspan="7" class="empty-state">
-                                No entries in buffer yet...
-                            </td>
-                        </tr>
+                    <tbody id="recent-tbody">
+                        <tr><td colspan="8" class="empty-state">Loading...</td></tr>
                     </tbody>
                 </table>
             </div>
         </div>
 
-        <!-- Saved Files Tab -->
-        <div id="saved-tab" class="tab-content">
-            <div class="file-list" id="file-list">
+        <!-- Saved Files -->
+        <div class="card" style="padding:0; overflow:hidden;">
+            <div class="section-header">
+                <span class="section-title">Saved Files</span>
+                <span class="file-meta" id="fs-used" style="margin:0;"></span>
+            </div>
+            <div class="file-list" id="file-list" style="margin:0; border:none; border-radius:0;">
                 <p style="padding: 20px; color: var(--text-muted);">Loading...</p>
             </div>
         </div>
@@ -96,21 +77,23 @@
                 <button class="btn btn-danger" onclick="deleteCurrentLog()">Delete</button>
                 <button class="btn btn-ghost" onclick="closeLogViewer()">Close</button>
             </div>
-            <table class="log-table" id="log-table">
-                <thead>
-                    <tr>
-                        <th>Time</th>
-                        <th>Latitude</th>
-                        <th>Longitude</th>
-                        <th>Speed</th>
-                        <th>Course</th>
-                        <th>Frequency</th>
-                        <th>Strength</th>
-                        <th>Direction</th>
-                    </tr>
-                </thead>
-                <tbody id="log-tbody"></tbody>
-            </table>
+            <div style="overflow-x:auto;">
+                <table class="log-table" id="log-table">
+                    <thead>
+                        <tr>
+                            <th>Time</th>
+                            <th>Latitude</th>
+                            <th>Longitude</th>
+                            <th>Speed</th>
+                            <th>Course</th>
+                            <th>Frequency</th>
+                            <th>Strength</th>
+                            <th>Direction</th>
+                        </tr>
+                    </thead>
+                    <tbody id="log-tbody"></tbody>
+                </table>
+            </div>
         </div>
 
     </div>
