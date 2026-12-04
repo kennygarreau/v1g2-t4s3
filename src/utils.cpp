@@ -255,7 +255,8 @@ static void lockOutCurrentAlerts() {
             notLockable++;
             continue;
         }
-        if (isLockedOut(latitude, longitude, alert.band, alert.freqMhz, autoLockoutSettings.radius)) {
+        if (isLockedOut(latitude, longitude, alert.band, alert.freqMhz,
+                        autoLockoutSettings.radius, autoLockoutSettings.freqTolerance)) {
             alreadyLocked++;  // also catches the same alert listed twice
             continue;
         }

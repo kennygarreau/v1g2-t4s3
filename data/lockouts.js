@@ -274,6 +274,7 @@ const LOCKOUT_SETTING_FIELDS = {
     inactiveTime:    { key: 'inactiveTime',        type: 'int' },
     requiredAlerts:  { key: 'requiredAlertCount',  type: 'int' },
     radius:          { key: 'lockoutRadius',       type: 'int' },
+    freqTolerance:   { key: 'lockoutFreqTolerance', type: 'int' },
 };
 
 document.addEventListener('DOMContentLoaded', () => {

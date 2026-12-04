@@ -155,7 +155,7 @@ bool flushLogsToDisk(JsonDocument& doc, size_t *flushedCount = nullptr) {
     }
     
     file.close();
-    pruneOldLogFiles();
+    pruneOldLogFiles(pending.back().timestamp / 86400);  // the newest entry's day is "today"
     
     Serial.printf("Flushed %d entries to %s\n", written, filename.c_str());
     if (flushedCount) *flushedCount = written;
@@ -483,6 +483,30 @@ void setupLogRoutes() {
         serializeJson(doc, response);
         request->send(success ? 200 : 500, "application/json", response);
     });
+
+    // How long logs are kept (Logs page). Not under /api/logs/: that GET route takes any name.
+    server.on("/api/log-settings", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->send(200, "application/json", "{\"keepDays\":" + String(getLogKeepDays()) + "}");
+    });
+    auto *logSettingsHandler = new AsyncCallbackJsonWebHandler("/api/log-settings",
+        [](AsyncWebServerRequest *request, JsonVariant &json) {
+            JsonObject doc = json.as<JsonObject>();
+            if (doc.isNull() || !doc["keepDays"].is<int>() || !setLogKeepDays(doc["keepDays"].as<int>())) {
+                request->send(400, "application/json", "{\"error\": \"keepDays must be 0, 30, 90, 180 or 365\"}");
+                return;
+            }
+            // Apply it now rather than at the next save, if the GPS knows the date.
+            uint32_t today = 0;
+            if (gpsAvailable && xSemaphoreTake(gpsDataMutex, pdMS_TO_TICKS(50))) {
+                today = gpsData.rawTime / 86400;
+                xSemaphoreGive(gpsDataMutex);
+            }
+            pruneOldLogFiles(today);
+            request->send(200, "application/json", "{\"message\": \"Saved\"}");
+    });
+    logSettingsHandler->setMethod(HTTP_POST);
+    logSettingsHandler->setMaxContentLength(128);
+    server.addHandler(logSettingsHandler);
 
     server.on("/api/logs/*", HTTP_DELETE, [](AsyncWebServerRequest *request) {
         String path = request->url().substring(10);
@@ -859,6 +883,7 @@ void setupWebServer()
         jsonDoc["requiredAlertCount"] = autoLockoutSettings.requiredAlerts;
         jsonDoc["inactiveTime"] = autoLockoutSettings.inactiveTime;
         jsonDoc["lockoutBands"] = autoLockoutSettings.bands;
+        jsonDoc["lockoutFreqTolerance"] = autoLockoutSettings.freqTolerance;
 
         String jsonResponse;
         serializeJson(jsonDoc, jsonResponse);
@@ -1088,6 +1113,15 @@ void setupWebServer()
                 preferences.putInt("lockoutRadius", autoLockoutSettings.radius);
             if (intInRange("inactiveTime", 1, 12, autoLockoutSettings.inactiveTime))        // months
                 preferences.putInt("inactiveTime", autoLockoutSettings.inactiveTime);
+            if (doc.containsKey("lockoutFreqTolerance")) {
+                int mhz = doc["lockoutFreqTolerance"] | -1;
+                if (isLockoutFreqTolerance(mhz)) {
+                    autoLockoutSettings.freqTolerance = mhz;
+                    preferences.putInt("freqTolerance", mhz);
+                } else {
+                    rejected += rejected.isEmpty() ? "lockoutFreqTolerance" : ", lockoutFreqTolerance";
+                }
+            }
             if (doc.containsKey("lockoutBands")) {
                 int bands = doc["lockoutBands"] | -1;
                 if (bands >= 0 && bands <= LOCKOUT_BANDS_ALL) {

@@ -33,6 +33,13 @@ uint8_t lockoutBandBit(uint8_t band) {
     }
 }
 
+bool isLockoutFreqTolerance(int mhz) {
+    for (int choice : LOCKOUT_FREQ_TOLERANCES) {
+        if (mhz == choice) return true;
+    }
+    return false;
+}
+
 const char *lockoutBandName(uint8_t band) {
     switch (band) {
         case BAND_X:     return "X";
@@ -147,7 +154,8 @@ static double distanceMeters(double lat1, double lon1, double lat2, double lon2)
     return 2 * R * atan2(sqrt(a), sqrt(1 - a));
 }
 
-bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqMhz, int radiusMeters) {
+bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqMhz,
+                 int radiusMeters, int toleranceMhz) {
     // Quick box test before the exact distance: degrees of latitude and longitude the radius spans here.
     const double latSpan = radiusMeters / 111320.0;
     const double cosLat = cos(latitude * M_PI / 180.0);
@@ -156,7 +164,7 @@ bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqM
     std::lock_guard<std::mutex> lock(lockoutsMutex);
     for (const LockoutEntry &lockout : lockouts) {
         if (!lockout.active || lockout.band != band) continue;
-        if (band != BAND_LASER && abs(lockout.frequency - (int)freqMhz) > LOCKOUT_FREQ_TOLERANCE_MHZ) continue;
+        if (band != BAND_LASER && abs(lockout.frequency - (int)freqMhz) > toleranceMhz) continue;
         if (fabs(lockout.latitude - latitude) > latSpan || fabs(lockout.longitude - longitude) > lonSpan) continue;
         if (distanceMeters(latitude, longitude, lockout.latitude, lockout.longitude) <= radiusMeters) return true;
     }
@@ -196,10 +204,11 @@ void trackNewLockout(const LockoutEntry &entry) {
 }
 
 void updateLockoutTracking(uint8_t band, uint16_t freqMhz, uint8_t strength, const LockoutFix *fix) {
+    const int toleranceMhz = autoLockoutSettings.freqTolerance;
     std::lock_guard<std::mutex> lock(tracksMutex);
     for (LockoutTrack &track : tracks) {
         if (track.band != band) continue;
-        if (band != BAND_LASER && abs(track.frequency - (int)freqMhz) > LOCKOUT_FREQ_TOLERANCE_MHZ) continue;
+        if (band != BAND_LASER && abs(track.frequency - (int)freqMhz) > toleranceMhz) continue;
         track.lastSeenMs = millis();
         if (!fix) continue;
         if (strength > track.bestStrength) {

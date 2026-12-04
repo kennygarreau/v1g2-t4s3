@@ -56,6 +56,10 @@ void loadLockoutSettings() {
   autoLockoutSettings.radius = preferences.getInt("lockoutRadius", 800);
   autoLockoutSettings.inactiveTime = preferences.getInt("inactiveTime", 3); // months
   autoLockoutSettings.bands = preferences.getUChar("lockoutBands", LOCKOUT_BANDS_DEFAULT) & LOCKOUT_BANDS_ALL;
+  autoLockoutSettings.freqTolerance = preferences.getInt("freqTolerance", LOCKOUT_FREQ_TOLERANCE_DEFAULT);
+  if (!isLockoutFreqTolerance(autoLockoutSettings.freqTolerance)) {
+    autoLockoutSettings.freqTolerance = LOCKOUT_FREQ_TOLERANCE_DEFAULT;
+  }
   preferences.end();
 }
 
@@ -187,6 +191,7 @@ void setup()
   Serial.printf("Free heap after LittleFS init: %u\n", ESP.getFreeHeap());
 
   loadLockouts();
+  loadLogSettings();
 
   gpsDataMutex = xSemaphoreCreateMutex();
 

@@ -4,8 +4,14 @@
 #include "FS.h"
 #include "LittleFS.h"
 #include <ArduinoJson.h>
+#include <Preferences.h>
+#include <atomic>
+#include <mutex>
 
-constexpr size_t MAX_LOG_FILES = 30; // Keep the last 30 "days"
+// How long alert logs are kept, in days (0 = forever). Set on the Logs page.
+static std::atomic<int> keepDays{LOG_KEEP_DAYS_DEFAULT};
+// Even when keeping logs forever, the oldest days go once free space drops below this.
+constexpr size_t LOG_MIN_FREE_BYTES = 256 * 1024;
 constexpr size_t MAX_FILE_SIZE = 100 * 1024; // 100KB
 
 
@@ -40,7 +46,39 @@ void ensureLogDir() {
     }
 }
 
-void pruneOldLogFiles() {
+bool isLogKeepDays(int days) {
+    for (int choice : LOG_KEEP_DAYS_CHOICES) {
+        if (days == choice) return true;
+    }
+    return false;
+}
+
+void loadLogSettings() {
+    Preferences prefs;
+    prefs.begin("logSettings", true);
+    int days = prefs.getInt("keepDays", LOG_KEEP_DAYS_DEFAULT);
+    prefs.end();
+    keepDays = isLogKeepDays(days) ? days : LOG_KEEP_DAYS_DEFAULT;
+}
+
+int getLogKeepDays() {
+    return keepDays.load();
+}
+
+bool setLogKeepDays(int days) {
+    if (!isLogKeepDays(days)) return false;
+    Preferences prefs;
+    prefs.begin("logSettings", false);
+    prefs.putInt("keepDays", days);
+    prefs.end();
+    keepDays = days;
+    return true;
+}
+
+void pruneOldLogFiles(uint32_t today) {
+    static std::mutex pruneMutex;  // the 2-minute save and the Logs page can both prune
+    std::lock_guard<std::mutex> lock(pruneMutex);
+
     File root = LittleFS.open("/logs");
     if (!root || !root.isDirectory()) return;
 
@@ -53,16 +91,32 @@ void pruneOldLogFiles() {
         }
         file = root.openNextFile();
     }
+    root.close();
 
+    // Oldest first: the names are days since 1970, all the same length.
     std::sort(files.begin(), files.end());
 
-    while (files.size() > MAX_LOG_FILES) {
-        String toDelete = files.front();
-        if (LittleFS.remove(toDelete)) Serial.printf("Deleted old log file: %s\n", toDelete.c_str());
-        else Serial.printf("Could not delete old log file: %s\n", toDelete.c_str());
+    auto removeOldest = [&](const char *why) {
+        String path = files.front();
         files.erase(files.begin());
+        if (LittleFS.remove(path)) Serial.printf("Deleted log file %s (%s)\n", path.c_str(), why);
+        else Serial.printf("Could not delete log file %s\n", path.c_str());
+    };
+
+    // Days older than the keep setting. today is 0 when the time is unknown: skip this part.
+    const int days = keepDays.load();
+    if (days > 0 && today > (uint32_t)days) {
+        const uint32_t oldestKept = today - days + 1;  // keep today and the days before it
+        while (!files.empty() && (uint32_t)files.front().substring(6).toInt() < oldestKept) {
+            removeOldest("older than the keep setting");
+        }
     }
-    Serial.printf("Log files retained: %d\n", files.size());
+
+    // Never let the logs fill the file system: lockouts and the web pages live there too.
+    while (files.size() > 1 && LittleFS.totalBytes() - LittleFS.usedBytes() < LOG_MIN_FREE_BYTES) {
+        removeOldest("low on space");
+    }
+    Serial.printf("Log files kept: %u\n", (unsigned)files.size());
 }
 
 std::vector<String> getLogFileList() {

@@ -7,7 +7,7 @@
 #include "wifi.h"
 #include <vector>
 
-#define FIRMWARE_VERSION "1.9.0a"
+#define FIRMWARE_VERSION "1.9.0"
 #define BAUD_RATE 9600
 #define FULLY_CHARGED_VOLTAGE 4124
 #define EMPTY_VOLTAGE 3100
@@ -95,6 +95,7 @@ struct lockoutSettings {
     uint32_t lockoutColor;
     int inactiveTime;
     uint8_t bands;  // LOCKOUT_BAND_* bits (lockouts.h): bands that may be locked out
+    int freqTolerance;  // MHz either side of a lockout's frequency that still matches (radar bands)
 };
 
 struct RadarPacket {

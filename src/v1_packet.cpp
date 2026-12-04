@@ -413,6 +413,7 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
     const LockoutFix fix = {latitude, longitude, gpsSpeed, static_cast<int>(lroundf(course)) % 360};
     const uint8_t lockoutBands = autoLockoutSettings.bands;
     const int lockoutRadius = autoLockoutSettings.radius;
+    const int lockoutTolerance = autoLockoutSettings.freqTolerance;
     int alertTotal = 0, alertsLockedOut = 0;
     
     for (int i = 0; i < alerts.size(); i++) {
@@ -476,7 +477,7 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
         }
 
         const bool lockedOut = haveFix && (lockoutBandBit(bnd) & lockoutBands) &&
-            isLockedOut(latitude, longitude, bnd, bnd == BAND_LASER ? 0 : freqMhz, lockoutRadius);
+            isLockedOut(latitude, longitude, bnd, bnd == BAND_LASER ? 0 : freqMhz, lockoutRadius, lockoutTolerance);
 
         if (priority && bnd != BAND_LASER) {
             if (!muted && gpsAvailable && currentSpeed <= lowSpeedThreshold) {

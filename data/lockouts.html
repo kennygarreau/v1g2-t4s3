@@ -69,6 +69,16 @@
                         </select>
                     </div>
                     <div class="field">
+                        <label for="freqTolerance">Frequency Match Window</label>
+                        <select id="freqTolerance" name="freqTolerance">
+                            <option value="5">&plusmn;5 MHz</option>
+                            <option value="10" selected>&plusmn;10 MHz</option>
+                            <option value="15">&plusmn;15 MHz</option>
+                            <option value="20">&plusmn;20 MHz</option>
+                        </select>
+                        <span class="field-hint">How far an alert's frequency may be from a lockout's and still match. Wider covers drifting signs but can also mute nearby police radar.</span>
+                    </div>
+                    <div class="field">
                         <label for="minBarThreshold">Minimum Bar Threshold</label>
                         <select id="minBarThreshold" name="minBarThreshold">
                             <option value="1">1</option>

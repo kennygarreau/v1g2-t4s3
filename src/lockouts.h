@@ -15,8 +15,11 @@ enum LockoutBandBit : uint8_t {
 constexpr uint8_t LOCKOUT_BANDS_DEFAULT = LOCKOUT_BAND_X | LOCKOUT_BAND_K;
 constexpr uint8_t LOCKOUT_BANDS_ALL = LOCKOUT_BAND_X | LOCKOUT_BAND_K | LOCKOUT_BAND_KA | LOCKOUT_BAND_LASER;
 
-// A lockout matches an alert on the same band within this many MHz (laser has no frequency).
-constexpr uint16_t LOCKOUT_FREQ_TOLERANCE_MHZ = 10;
+// A lockout matches an alert on the same band within lockoutSettings.freqTolerance MHz
+// (laser has no frequency). The choices offered on the Lockouts page:
+constexpr int LOCKOUT_FREQ_TOLERANCES[] = {5, 10, 15, 20};
+constexpr int LOCKOUT_FREQ_TOLERANCE_DEFAULT = 10;
+bool isLockoutFreqTolerance(int mhz);  // one of LOCKOUT_FREQ_TOLERANCES
 
 // The bit for a Band (v1_packet.h); 0 for bands that are never locked out (Ku, none).
 uint8_t lockoutBandBit(uint8_t band);
@@ -36,8 +39,10 @@ bool addLockout(const LockoutEntry &entry);
 // have changed since the page was loaded). Saves the list. False if no such lockout.
 bool deleteLockout(size_t index, uint32_t timestamp);
 
-// Is there an active lockout for this band and frequency within radiusMeters of the position?
-bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqMhz, int radiusMeters);
+// Is there an active lockout for this band, within toleranceMhz of this frequency and within
+// radiusMeters of the position?
+bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqMhz,
+                 int radiusMeters, int toleranceMhz);
 
 // Placing a new manual lockout. A long-press saves the lockout where the car is; the alert is
 // then followed until it ends, and the lockout is moved to the middle of the stretch where the

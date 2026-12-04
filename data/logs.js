@@ -235,6 +235,45 @@ async function loadStorage() {
     }
 }
 
+// ---- How long logs are kept ----
+
+async function loadKeepDays() {
+    const select = document.getElementById('keep-days');
+    try {
+        const data = await (await fetch('/api/log-settings')).json();
+        select.value = String(data.keepDays);
+        select.dataset.saved = select.value;
+    } catch (e) {
+        select.disabled = true;
+    }
+}
+
+async function saveKeepDays() {
+    const select = document.getElementById('keep-days');
+    const days = Number(select.value);
+    const saved = Number(select.dataset.saved);  // 0 = forever
+    // A shorter period deletes logs right away: ask first.
+    const shorter = days > 0 && (saved === 0 || days < saved);
+    if (shorter && !confirm(`Delete saved logs older than ${select.options[select.selectedIndex].text}?`)) {
+        select.value = select.dataset.saved;
+        return;
+    }
+    try {
+        const res = await fetch('/api/log-settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ keepDays: days }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        select.dataset.saved = select.value;
+    } catch (e) {
+        alert('Could not save the setting: ' + e.message);
+        select.value = select.dataset.saved;
+    }
+    loadFileList();
+    loadStorage();
+}
+
 async function viewLog(filename) {
     currentLogFile = filename;
     document.getElementById('current-file').textContent = `${fileDate(filename)} (${filename})`;
@@ -272,6 +311,7 @@ document.addEventListener('DOMContentLoaded', () => {
         loadRecent();
     });
     document.getElementById('recent-refresh').addEventListener('click', loadRecent);
+    document.getElementById('keep-days').addEventListener('change', saveKeepDays);
     document.getElementById('recent-tbody').addEventListener('click', handleRowClick);
     document.getElementById('log-tbody').addEventListener('click', handleRowClick);
     document.getElementById('file-list').addEventListener('click', event => {
@@ -282,4 +322,5 @@ document.addEventListener('DOMContentLoaded', () => {
     loadRecent();
     loadFileList();
     loadStorage();
+    loadKeepDays();
 });

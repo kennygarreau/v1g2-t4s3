@@ -63,7 +63,17 @@
         <div class="card" style="padding:0; overflow:hidden;">
             <div class="section-header">
                 <span class="section-title">Saved Files</span>
-                <span class="file-meta" id="fs-used" style="margin:0;"></span>
+                <div style="display:flex; gap:12px; align-items:center;">
+                    <span class="file-meta" id="fs-used" style="margin:0;"></span>
+                    <label for="keep-days" style="margin:0;">Keep logs for</label>
+                    <select id="keep-days" style="width:auto;">
+                        <option value="30">30 days</option>
+                        <option value="90">90 days</option>
+                        <option value="180">6 months</option>
+                        <option value="365" selected>1 year</option>
+                        <option value="0">Forever</option>
+                    </select>
+                </div>
             </div>
             <div class="file-list" id="file-list" style="margin:0; border:none; border-radius:0;">
                 <p style="padding: 20px; color: var(--text-muted);">Loading...</p>
