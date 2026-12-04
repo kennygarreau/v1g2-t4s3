@@ -1,3 +1,11 @@
+// Heading in degrees and as a compass point, e.g. "14° N"; "N/A" when there is none.
+function formatCourse(degrees) {
+    if (degrees == null || degrees === '' || isNaN(Number(degrees))) return 'N/A';
+    const deg = Math.round(Number(degrees)) % 360;
+    const points = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    return `${deg}° ${points[Math.round(deg / 45) % 8]}`;
+}
+
 let lockoutData = [];
 
 document.addEventListener("DOMContentLoaded", function () {
@@ -100,17 +108,16 @@ document.addEventListener("DOMContentLoaded", function () {
             row.classList.add(entry.band ? entry.band : "Unknown");
             
             row.innerHTML = `
-                <td>${new Date(entry.ts * 1000).toLocaleString()}</td>
+                <td>${formatDate(entry.ts)}</td>
                 <td>${entry.type ? "Manual" : "Auto"}</td>
-                <td>${entry.lat.toFixed(6)}</td>
-                <td>${entry.lon.toFixed(6)}</td>
+                <td>${entry.lat.toFixed(5)}, ${entry.lon.toFixed(5)}</td>
                 <td>${directionName(entry.dir)}</td>
                 <td>${entry.band}</td>
                 <td>${entry.band === "Laser" ? "-" : (entry.freq || "N/A")}</td>
                 <td>${entry.spd ? `${entry.spd} mph` : "N/A"}</td>
                 <td>${entry.str ? `${entry.str} bars` : "N/A"}</td>
                 <td>${entry.cnt}</td>
-                <td>${entry.course != null ? `${entry.course}°` : "N/A"}</td>
+                <td>${formatCourse(entry.course)}</td>
                 <td>${entry.act ? "Active" : "Inactive"}</td>
                 <td><button class="btn btn-ghost lockout-delete" style="padding:3px 10px; font-size:12px;">Delete</button></td>
             `;
@@ -123,6 +130,13 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     }
     
+    // Short date and time for the table, e.g. "12/4/26 9:36 AM"; the CSV keeps the full form.
+    function formatDate(ts) {
+        return new Date(ts * 1000).toLocaleString([], {
+            year: '2-digit', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit'
+        });
+    }
+
     function directionName(dir) {
         return { 1: "Front", 2: "Side", 3: "Rear" }[dir] || "N/A";
     }
@@ -199,13 +213,14 @@ document.addEventListener("DOMContentLoaded", function () {
     
             let mapRow = row.nextSibling;
     
+            // style.css hides .map-row unless it is also .expanded (shared with the Logs page).
             if (mapRow && mapRow.classList.contains("map-row")) {
-                mapRow.style.display = mapRow.style.display === "none" ? "table-row" : "none";
+                mapRow.classList.toggle("expanded");
                 return;
             }
     
             mapRow = document.createElement("tr");
-            mapRow.classList.add("map-row");
+            mapRow.classList.add("map-row", "expanded");
             const mapCell = document.createElement("td");
             mapCell.colSpan = row.cells.length; // Span across all columns
     
@@ -226,31 +241,21 @@ document.addEventListener("DOMContentLoaded", function () {
             }).addTo(map);
     
             L.marker([lat, lng]).addTo(map);
-    
-            const circle200 = L.circle([lat, lng], {
-                color: "red",
-                fillColor: "red",
-                fillOpacity: 0.2,
-                radius: 100
-            }).addTo(map);
-            circle200.bindTooltip("100m", { permanent: true, direction: "center" });
-    
-            const circle400 = L.circle([lat, lng], {
-                color: "orange",
-                fillColor: "orange",
+
+            // The area this lockout covers: the current Lockout Radius around the saved point.
+            const radius = window.lockoutRadius || 800;
+            const color = window.lockoutColor || '#9d4edd';
+            const area = L.circle([lat, lng], {
+                color: color,
+                fillColor: color,
                 fillOpacity: 0.15,
-                radius: 200
+                radius: radius
             }).addTo(map);
-    
-            const circle800 = L.circle([lat, lng], {
-                color: "yellow",
-                fillColor: "yellow",
-                fillOpacity: 0.1,
-                radius: 400
-            }).addTo(map);
+            area.bindTooltip(`${radius} m`, { permanent: true, direction: "center" });
     
             setTimeout(() => {
                 map.invalidateSize();
+                map.fitBounds(area.getBounds());  // once the map has its real size
             }, 100);
         });
     }
@@ -259,10 +264,11 @@ document.addEventListener("DOMContentLoaded", function () {
     
 });
 
-// ---- Auto-lockout settings form ----
+// ---- Lockout settings form ----
 // Form field id -> /lockout-settings and /updateLockoutSettings key
 const LOCKOUT_SETTING_FIELDS = {
     enableLockouts:  { key: 'autoLockoutsEnabled', type: 'bool' },
+    setLockoutColor: { key: 'setLockoutColor',     type: 'bool' },
     minBarThreshold: { key: 'lockoutThreshold',    type: 'int' },
     learningTime:    { key: 'lockoutLearnTime',    type: 'int' },
     inactiveTime:    { key: 'inactiveTime',        type: 'int' },
@@ -287,7 +293,9 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             if (colorInput && settings.lockoutColor !== undefined) {
                 colorInput.value = '#' + Number(settings.lockoutColor).toString(16).padStart(6, '0');
+                window.lockoutColor = colorInput.value;
             }
+            if (settings.lockoutRadius !== undefined) window.lockoutRadius = Number(settings.lockoutRadius);
             for (const [id, { key }] of Object.entries(LOCKOUT_SETTING_FIELDS)) {
                 const select = document.getElementById(id);
                 if (!select || settings[key] === undefined) continue;

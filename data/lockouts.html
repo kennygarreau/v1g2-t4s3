@@ -19,10 +19,10 @@
             toggleText.addEventListener("click", function() {
                 if (settingsContainer.style.display === "none") {
                     settingsContainer.style.display = "block";
-                    toggleText.textContent = "Auto-Lockout Settings ▲";
+                    toggleText.textContent = "Lockout Settings ▲";
                 } else {
                     settingsContainer.style.display = "none";
-                    toggleText.textContent = "Auto-Lockout Settings ▼";
+                    toggleText.textContent = "Lockout Settings ▼";
                 }
             });
         });
@@ -46,6 +46,7 @@
     <div id="settingsContainer">
         <form id="settingsForm" style="margin-top:0;">
             <div class="card">
+                <p class="form-note">Long-press an alert on the display to lock it out where you are. A locked-out alert is muted and drawn in the lockout color while every alert on screen is locked out. Tap the display to unmute it.</p>
                 <div class="form-grid">
                     <div class="field full-width">
                         <label>Bands that can be locked out</label>
@@ -55,59 +56,6 @@
                             <label><input type="checkbox" data-bit="4"> Ka</label>
                             <label><input type="checkbox" data-bit="8"> Laser</label>
                         </div>
-                    </div>
-                    <div class="field">
-                        <label for="lockoutColor">Lockout Color</label>
-                        <input type="color" id="lockoutColor" name="lockoutColor" value="#9d4edd">
-                    </div>
-                    <div class="field">
-                        <label for="enableLockouts">Enable Auto Lockouts</label>
-                        <select id="enableLockouts" name="enableLockouts">
-                            <option value="true">Yes</option>
-                            <option value="false">No</option>
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label for="minBarThreshold">Minimum Bar Threshold</label>
-                        <select id="minBarThreshold" name="minBarThreshold">
-                            <option value="1">1</option>
-                            <option value="2">2</option>
-                            <option value="3">3</option>
-                            <option value="4">4</option>
-                            <option value="5">5</option>
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label for="learningTime">Learning Time (hours)</label>
-                        <select id="learningTime" name="learningTime">
-                            <option value="2">2</option>
-                            <option value="4">4</option>
-                            <option value="6">6</option>
-                            <option value="8">8</option>
-                            <option value="12">12</option>
-                            <option value="24">24</option>
-                            <option value="48">48</option>
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label for="inactiveTime">Inactive Time (months)</label>
-                        <select id="inactiveTime" name="inactiveTime">
-                            <option value="1">1</option>
-                            <option value="2">2</option>
-                            <option value="3">3</option>
-                            <option value="4">4</option>
-                            <option value="5">5</option>
-                            <option value="6">6</option>
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label for="requiredAlerts">Required Alerts</label>
-                        <select id="requiredAlerts" name="requiredAlerts">
-                            <option value="2">2</option>
-                            <option value="3">3</option>
-                            <option value="4">4</option>
-                            <option value="5">5</option>
-                        </select>
                     </div>
                     <div class="field">
                         <label for="radius">Lockout Radius</label>
@@ -120,7 +68,75 @@
                             <option value="1200">1200m (3/4 mile)</option>
                         </select>
                     </div>
+                    <div class="field">
+                        <label for="minBarThreshold">Minimum Bar Threshold</label>
+                        <select id="minBarThreshold" name="minBarThreshold">
+                            <option value="1">1</option>
+                            <option value="2">2</option>
+                            <option value="3">3</option>
+                            <option value="4">4</option>
+                            <option value="5">5</option>
+                        </select>
+                        <span class="field-hint">Weaker alerts are left out of the alert log.</span>
+                    </div>
+                    <div class="field">
+                        <label for="setLockoutColor">Color Locked-Out Alerts</label>
+                        <select id="setLockoutColor" name="setLockoutColor">
+                            <option value="true">Yes</option>
+                            <option value="false">No (draw them like any muted alert)</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="lockoutColor">Lockout Color</label>
+                        <input type="color" id="lockoutColor" name="lockoutColor" value="#9d4edd">
+                    </div>
                 </div>
+
+                <!-- Saved with the form but not used yet: auto-learning comes in a later update. -->
+                <fieldset class="form-later" disabled>
+                    <legend>Auto Lockouts &middot; coming in a later update</legend>
+                    <div class="form-grid">
+                        <div class="field">
+                            <label for="enableLockouts">Enable Auto Lockouts</label>
+                            <select id="enableLockouts" name="enableLockouts">
+                                <option value="true">Yes</option>
+                                <option value="false">No</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="requiredAlerts">Required Alerts</label>
+                            <select id="requiredAlerts" name="requiredAlerts">
+                                <option value="2">2</option>
+                                <option value="3">3</option>
+                                <option value="4">4</option>
+                                <option value="5">5</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="learningTime">Learning Time (hours)</label>
+                            <select id="learningTime" name="learningTime">
+                                <option value="2">2</option>
+                                <option value="4">4</option>
+                                <option value="6">6</option>
+                                <option value="8">8</option>
+                                <option value="12">12</option>
+                                <option value="24">24</option>
+                                <option value="48">48</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="inactiveTime">Inactive Time (months)</label>
+                            <select id="inactiveTime" name="inactiveTime">
+                                <option value="1">1</option>
+                                <option value="2">2</option>
+                                <option value="3">3</option>
+                                <option value="4">4</option>
+                                <option value="5">5</option>
+                                <option value="6">6</option>
+                            </select>
+                        </div>
+                    </div>
+                </fieldset>
                 <input type="submit" value="Save" style="margin-top:12px;">
             </div>
         </form>
@@ -146,13 +162,13 @@
                 </div>
             </div>
 
+            <div style="overflow-x:auto;">
             <table id="lockoutTable">
                 <thead>
                     <tr>
                         <th>Timestamp</th>
                         <th>Type</th>
-                        <th>Latitude</th>
-                        <th>Longitude</th>
+                        <th>Location</th>
                         <th>Direction</th>
                         <th>Band</th>
                         <th>Frequency</th>
@@ -168,6 +184,7 @@
                     <!-- JavaScript will populate this -->
                 </tbody>
             </table>
+            </div>
         </div>
     </div>
 </body>
