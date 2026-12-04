@@ -298,6 +298,7 @@ struct AlertTableData {
     uint8_t freqCount;
     float frequencies[MAX_ALERTS + 1];
     const char* direction[MAX_ALERTS + 1];
+    bool lockedOut[MAX_ALERTS + 1];
 };
 
 #endif // V1_CONFIG_H

@@ -241,12 +241,56 @@ void show_popup(const char * message) {
     lv_obj_del_delayed(mbox, 1500);
 }
 
-void update_alert_display(bool muted) {
+// The big arrows in the lockout color: copies of the gray arrows with their palette tinted.
+// Built on first use and rebuilt when the lockout color changes.
+static const void *lockout_arrow(int which, const lv_img_dsc_t *gray_src, uint32_t color) {
+    static lv_img_dsc_t *tinted[3];
+    static uint32_t tinted_color[3];
 
-    lv_color_t text_color = muted ? lv_color_hex(gray_color) : lv_color_hex(default_color);
-    const void* front_arrow_src = muted ? &img_arrow_front_gray_4bit : &img_arrow_front;
-    const void* side_arrow_src = muted ? &img_arrow_side_gray_4bit : &img_arrow_side;
-    const void* rear_arrow_src = muted ? &img_arrow_rear_gray_4bit : &img_arrow_rear;
+    if (!tinted[which]) {
+        lv_img_dsc_t *copy = allocate_image_in_psram(gray_src);
+        if (copy == gray_src) return gray_src;  // out of memory: fall back to gray
+        tinted[which] = copy;
+        tinted_color[which] = ~color;           // force the tint below
+    }
+    if (tinted_color[which] != color) {
+        // INDEXED_4BIT: the data starts with 16 palette entries (B, G, R, A). The gray arrow's
+        // entries are shades of gray; scale the lockout color by each shade and keep its alpha.
+        const uint8_t *src = gray_src->data;
+        uint8_t *dst = (uint8_t *)tinted[which]->data;
+        const uint8_t r = (color >> 16) & 0xFF, g = (color >> 8) & 0xFF, b = color & 0xFF;
+        for (int i = 0; i < 16; i++) {
+            const uint8_t shade = src[i * 4 + 2];
+            dst[i * 4 + 0] = (uint8_t)(b * shade / 255);
+            dst[i * 4 + 1] = (uint8_t)(g * shade / 255);
+            dst[i * 4 + 2] = (uint8_t)(r * shade / 255);
+            dst[i * 4 + 3] = src[i * 4 + 3];
+        }
+        tinted_color[which] = color;
+        lv_img_cache_invalidate_src(tinted[which]);
+    }
+    return tinted[which];
+}
+
+void update_alert_display(int color_state) {
+    const void *front_arrow_src = &img_arrow_front;
+    const void *side_arrow_src = &img_arrow_side;
+    const void *rear_arrow_src = &img_arrow_rear;
+    lv_color_t text_color = lv_color_hex(default_color);
+
+    if (color_state == ALERT_COLOR_GRAY) {
+        text_color = lv_color_hex(gray_color);
+        front_arrow_src = &img_arrow_front_gray_4bit;
+        side_arrow_src = &img_arrow_side_gray_4bit;
+        rear_arrow_src = &img_arrow_rear_gray_4bit;
+    }
+    else if (color_state == ALERT_COLOR_LOCKOUT) {
+        const uint32_t color = get_var_lockoutColor();
+        text_color = lv_color_hex(color);
+        front_arrow_src = lockout_arrow(0, &img_arrow_front_gray_4bit, color);
+        side_arrow_src = lockout_arrow(1, &img_arrow_side_gray_4bit, color);
+        rear_arrow_src = lockout_arrow(2, &img_arrow_rear_gray_4bit, color);
+    }
 
     lv_obj_set_style_text_color(objects.prioalertfreq, text_color, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_text_color(objects.band_k, text_color, LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -258,7 +302,6 @@ void update_alert_display(bool muted) {
     lv_img_set_src(objects.front_arrow, front_arrow_src);
     lv_img_set_src(objects.side_arrow, side_arrow_src);
     lv_img_set_src(objects.rear_arrow, rear_arrow_src);
-    
 }
 
 lv_img_dsc_t *allocate_image_in_psram(const lv_img_dsc_t *src_img) {

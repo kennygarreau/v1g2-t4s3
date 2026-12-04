@@ -5,6 +5,7 @@
 #include "ui/ui.h"
 #include "ui/actions.h"
 #include "ui/blinking.h"
+#include "lockouts.h"
 #include <set>
 #include <atomic>
 
@@ -171,6 +172,77 @@ void updateArrowActivity(bool front, bool side, bool rear) {
 static std::atomic<bool> alertEndPending{false};
 static std::atomic<uint32_t> alertEndedAt{0};
 
+// Lockout mute. While every current alert is locked out, the display mutes the V1 and remembers
+// the mute is its own, so it can lift it when an alert that is not locked out shows up. Written
+// by the BLE task (decodeAlertData_v2); reset by processAlertHold when the alerts end.
+enum LockoutMuteState : uint8_t {
+    LOCKOUT_MUTE_NONE,       // no mute of ours
+    LOCKOUT_MUTE_REQUESTED,  // mute sent, the V1 has not reported it yet
+    LOCKOUT_MUTE_ACTIVE,     // the V1 is muted because of us
+    LOCKOUT_MUTE_DECLINED,   // unmuted by someone else, or another mute was already on: leave it be
+};
+static std::atomic<uint8_t> lockoutMuteState{LOCKOUT_MUTE_NONE};
+static uint32_t lockoutMuteRequestedAt = 0;
+static uint32_t lockoutMuteLiftedAt = 0;
+static bool lockoutMuteLifted = false;
+static const uint32_t LOCKOUT_MUTE_CONFIRM_MS = 3000;
+// After we lift our mute, wait this long before muting again, so an alert at the edge of a
+// lockout (radius or frequency) does not flip the V1 between muted and unmuted every packet.
+static const uint32_t LOCKOUT_REMUTE_HOLD_MS = 3000;
+static std::atomic<bool> lockoutDisplay{false};
+
+bool lockoutDisplayActive() {
+    return lockoutDisplay.load();
+}
+
+static void applyLockoutMute(bool allLockedOut, bool lowSpeed) {
+    const bool v1Muted = detectorReportsMuted();  // the V1's own report, not our local guess
+    uint8_t state = lockoutMuteState.load();
+
+    if (!allLockedOut) {
+        if (state == LOCKOUT_MUTE_REQUESTED || state == LOCKOUT_MUTE_ACTIVE) {
+            // An alert that is not locked out: let it be heard, unless low-speed mute would mute it anyway.
+            if (!lowSpeed) {
+                reqMuteOff();
+                muted = false;
+            }
+            lockoutMuteState = LOCKOUT_MUTE_NONE;
+            lockoutMuteLifted = true;
+            lockoutMuteLiftedAt = millis();
+        }
+        return;
+    }
+
+    switch (state) {
+        case LOCKOUT_MUTE_NONE:
+            if (lockoutMuteLifted && millis() - lockoutMuteLiftedAt < LOCKOUT_REMUTE_HOLD_MS) {
+                break;  // just lifted it: wait before muting again
+            }
+            if (muted) {
+                // Someone else's mute (a tap or low-speed mute): if they lift it, don't put it back.
+                lockoutMuteState = LOCKOUT_MUTE_DECLINED;
+            } else {
+                requestMute();
+                muted = true;
+                lockoutMuteRequestedAt = millis();
+                lockoutMuteState = LOCKOUT_MUTE_REQUESTED;
+            }
+            break;
+        case LOCKOUT_MUTE_REQUESTED:
+            if (v1Muted) lockoutMuteState = LOCKOUT_MUTE_ACTIVE;
+            else if (millis() - lockoutMuteRequestedAt >= LOCKOUT_MUTE_CONFIRM_MS) {
+                lockoutMuteState = LOCKOUT_MUTE_DECLINED;  // never confirmed: stop asking until the alerts end
+            }
+            break;
+        case LOCKOUT_MUTE_ACTIVE:
+            // Unmuted by a long-press or the V1's own button: stay unmuted for this encounter.
+            if (!v1Muted) lockoutMuteState = LOCKOUT_MUTE_DECLINED;
+            break;
+        default:
+            break;
+    }
+}
+
 void noteAlertTableActive() {
     alertEndPending = false;
 }
@@ -186,6 +258,8 @@ void processAlertHold() {
     alertEndPending = false;
     alertPresent = false;
     photoAlertPresent = false;
+    lockoutMuteState = LOCKOUT_MUTE_NONE;
+    lockoutDisplay = false;
     BandState* states[] = {&ka_state, &k_state, &x_state, &laser_state, &front_state, &side_state, &rear_state};
     for (BandState* state : states) state->active = false;
     for (int i = 0; i < MAX_BLINK_IMAGES; i++) disable_blinking(i);
@@ -319,6 +393,27 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
 
     std::vector<AlertTableData> alertDataList;
     AlertTableData newAlertData = {alertCountValue, {}, {}, 0, 0};
+
+    // One copy of the GPS fix for the lockout checks and the alert log. The GPS lock is released
+    // before the lockout and log locks are taken.
+    bool haveFix = false;
+    uint32_t gpsTime = 0;
+    double latitude = 0, longitude = 0;
+    float course = 0;
+    uint8_t gpsSpeed = 0;
+    if (gpsAvailable && xSemaphoreTake(gpsDataMutex, pdMS_TO_TICKS(50))) {
+        gpsTime = gpsData.rawTime;
+        latitude = gpsData.latitude;
+        longitude = gpsData.longitude;
+        course = gpsData.course;
+        gpsSpeed = gpsData.speed;
+        xSemaphoreGive(gpsDataMutex);
+        haveFix = true;
+    }
+    const LockoutFix fix = {latitude, longitude, gpsSpeed, static_cast<int>(lroundf(course)) % 360};
+    const uint8_t lockoutBands = autoLockoutSettings.bands;
+    const int lockoutRadius = autoLockoutSettings.radius;
+    int alertTotal = 0, alertsLockedOut = 0;
     
     for (int i = 0; i < alerts.size(); i++) {
         uint8_t alertIndex = alerts[i][0];
@@ -380,6 +475,9 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
             freqGhz = static_cast<float>(freqMhz) / 1000.0f;
         }
 
+        const bool lockedOut = haveFix && (lockoutBandBit(bnd) & lockoutBands) &&
+            isLockedOut(latitude, longitude, bnd, bnd == BAND_LASER ? 0 : freqMhz, lockoutRadius);
+
         if (priority && bnd != BAND_LASER) {
             if (!muted && gpsAvailable && currentSpeed <= lowSpeedThreshold) {
                 requestMute();
@@ -408,6 +506,7 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
                 if (alertData.alertCount == alertCountValue) {
                     alertData.frequencies[alertData.freqCount] = freqGhz;
                     alertData.direction[alertData.freqCount] = dirValue;
+                    alertData.lockedOut[alertData.freqCount] = lockedOut;
                     alertData.freqCount++;
                     found = true;
                     break;
@@ -418,6 +517,7 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
                 AlertTableData newAlertData = {alertCountValue, {}, {}, 0, 0};
                 newAlertData.frequencies[newAlertData.freqCount] = freqGhz;
                 newAlertData.direction[newAlertData.freqCount] = dirValue;
+                newAlertData.lockedOut[newAlertData.freqCount] = lockedOut;
                 newAlertData.freqCount++;
                 alertDataList.push_back(newAlertData);
             }
@@ -428,10 +528,13 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
             uint8_t strength = std::max(frontStrengthVal, rearStrengthVal);
             if (bnd == BAND_LASER) { freqMhz = 3012; strength = 6; }
 
-            if (gpsAvailable && strength >= autoLockoutSettings.minThreshold) {
+            if (haveFix && strength >= autoLockoutSettings.minThreshold) {
                 alertsToLog.push_back({freqMhz, strength, dir});
             }
-            tableAlerts.push_back({bnd, bnd == BAND_LASER ? (uint16_t)0 : freqMhz, strength, dir});
+            tableAlerts.push_back({bnd, bnd == BAND_LASER ? (uint16_t)0 : freqMhz, strength, dir, lockedOut});
+            updateLockoutTracking(bnd, bnd == BAND_LASER ? 0 : freqMhz, strength, haveFix ? &fix : nullptr);
+            alertTotal++;
+            if (lockedOut) alertsLockedOut++;
         }
     }
     {
@@ -439,15 +542,14 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
         currentAlerts.swap(tableAlerts);
     }
 
-    // Copy the GPS fields first so the GPS lock and the log lock are never held together.
-    if (!alertsToLog.empty() && xSemaphoreTake(gpsDataMutex, pdMS_TO_TICKS(50))) {
-        const uint32_t now = gpsData.rawTime;
-        const double latitude = gpsData.latitude;
-        const double longitude = gpsData.longitude;
-        const float course = gpsData.course;
-        const uint8_t speed = gpsData.speed;
-        xSemaphoreGive(gpsDataMutex);
+    const bool allLockedOut = alertTotal > 0 && alertsLockedOut == alertTotal;
+    // Color first, then mute, so the screen never shows our mute in gray for a frame.
+    lockoutDisplay = allLockedOut && autoLockoutSettings.setLockoutColor;
+    applyLockoutMute(allLockedOut, gpsAvailable && currentSpeed <= lowSpeedThreshold);
 
+    if (!alertsToLog.empty()) {
+        const uint32_t now = gpsTime;
+        const uint8_t speed = gpsSpeed;
         const uint32_t timeWindow = 10;
         std::lock_guard<std::mutex> lock(logHistoryMutex);
 
@@ -500,6 +602,7 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
                 if (uniqueCount != i) {
                     alertData.frequencies[uniqueCount] = alertData.frequencies[i];
                     alertData.direction[uniqueCount] = alertData.direction[i];
+                    alertData.lockedOut[uniqueCount] = alertData.lockedOut[i];
                 }
                 uniqueCount++;
             }

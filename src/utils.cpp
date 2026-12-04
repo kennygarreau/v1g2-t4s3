@@ -41,6 +41,10 @@ void processMuteFeedback() {
     }
 }
 
+bool detectorReportsMuted() {
+    return detectorReportedMuted.load();
+}
+
 // Ask the V1 to unmute; processMuteFeedback() reports the result once the V1 confirms it.
 static void requestConfirmedUnmute() {
     if (!detectorReportedMuted.load() || !bt_connected || !clientWriteCharacteristic || settings.displayTest) return;
@@ -230,7 +234,7 @@ extern "C" bool get_var_usev1cle() {
     return settings.useV1LE;
 }
 
-// Long-press on an unmuted alert: save a lockout here for each current alert on a band that may
+// Long-press on an alert (muted or not): save a lockout here for each current alert on a band that may
 // be locked out (Lockout Settings). Alerts already locked out here are skipped.
 static void lockOutCurrentAlerts() {
     if (!gpsAvailable) {
@@ -270,6 +274,7 @@ static void lockOutCurrentAlerts() {
         entry.entryType = true;  // manual
         entry.band = alert.band;
         addLockout(entry);
+        trackNewLockout(entry);  // moved to where the alert is strongest once it ends
         saved++;
         Serial.printf("Lockout saved: %s %u MHz at %.6f, %.6f\n",
             lockoutBandName(alert.band), alert.freqMhz, latitude, longitude);
@@ -300,9 +305,10 @@ extern "C" void main_press_handler(lv_event_t * e) {
         LV_LOG_INFO("long press detected");
         long_press_detected = true;
         Serial.println("long press detected");
+        // Long-press on an alert always means "lock it out", muted or not: the V1 mutes alerts on
+        // its own, so a mute-dependent meaning made the result depend on timing. Tap unmutes.
         if (alertPresent) {
-            if (detectorReportedMuted.load()) requestConfirmedUnmute();
-            else lockOutCurrentAlerts();
+            lockOutCurrentAlerts();
             return;
         }
         uint8_t newMode;
@@ -505,11 +511,14 @@ extern "C" uint8_t get_var_alertCount() {
     return alertCount;
 }
 
+static std::atomic<uint8_t> rowLockMask{0};
+
 void set_var_frequencies(const std::vector<AlertTableData>& alertDataList) {
     static char alert_frequencies[MAX_ALERTS][16];
     static char alert_directions[MAX_ALERTS][16];
 
     int index = 0;
+    uint8_t lockMask = 0;
     for (const auto& alertData : alertDataList) {
         constexpr int MAX_FREQ_COUNT = 4;
         //Serial.printf("Alert #%d - alertCount: %d, freqCount: %d\n", index + 1, alertData.alertCount, alertData.freqCount);
@@ -521,6 +530,7 @@ void set_var_frequencies(const std::vector<AlertTableData>& alertDataList) {
             strncpy(alert_directions[index], alertData.direction[i], sizeof(alert_directions[index]) - 1);
             alert_directions[index][sizeof(alert_directions[index]) - 1] = '\0';
             direction_ptrs[index] = alert_directions[index];
+            if (alertData.lockedOut[i]) lockMask |= 1 << index;
 
             //Serial.printf(" -> Freq[%d]: %s, Dir[%d]: %s\n", i, alert_frequencies[index], i, alert_directions[index]);
 
@@ -532,6 +542,19 @@ void set_var_frequencies(const std::vector<AlertTableData>& alertDataList) {
         frequency_ptrs[index] = nullptr;
         direction_ptrs[index] = nullptr;
     }
+    rowLockMask = autoLockoutSettings.setLockoutColor ? lockMask : 0;
+}
+
+extern "C" uint8_t get_var_rowLockMask() {
+    return rowLockMask.load();
+}
+
+extern "C" bool get_var_lockoutDisplay() {
+    return lockoutDisplayActive();
+}
+
+extern "C" uint32_t get_var_lockoutColor() {
+    return autoLockoutSettings.lockoutColor & 0xFFFFFF;
 }
 
 extern "C" const char** get_var_frequencies() {

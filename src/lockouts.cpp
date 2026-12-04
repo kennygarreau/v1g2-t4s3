@@ -162,3 +162,99 @@ bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqM
     }
     return false;
 }
+
+// ---- Placing a new manual lockout at the strongest point ----
+
+struct LockoutTrack {
+    uint32_t timestamp;    // identifies the lockout, with band and frequency
+    uint8_t band;
+    int frequency;
+    uint8_t bestStrength;
+    LockoutFix firstBest;  // where the strongest reading started...
+    LockoutFix lastBest;   // ...and where it was last seen
+    uint32_t startedMs;
+    uint32_t lastSeenMs;
+};
+
+static std::vector<LockoutTrack> tracks;
+static std::mutex tracksMutex;  // tracks: added by the LVGL task, updated by the BLE task, finished by the loop
+
+static const uint32_t TRACK_LOST_MS = 10000;      // alert not seen this long: it has ended
+static const uint32_t TRACK_MAX_MS = 5 * 60000;   // never follow one alert longer than this
+
+void trackNewLockout(const LockoutEntry &entry) {
+    LockoutTrack track = {};
+    track.timestamp = entry.timestamp;
+    track.band = entry.band;
+    track.frequency = entry.frequency;
+    track.bestStrength = entry.strength;
+    track.firstBest = {entry.latitude, entry.longitude, entry.speed, entry.course};
+    track.lastBest = track.firstBest;
+    track.startedMs = track.lastSeenMs = millis();
+    std::lock_guard<std::mutex> lock(tracksMutex);
+    tracks.push_back(track);
+}
+
+void updateLockoutTracking(uint8_t band, uint16_t freqMhz, uint8_t strength, const LockoutFix *fix) {
+    std::lock_guard<std::mutex> lock(tracksMutex);
+    for (LockoutTrack &track : tracks) {
+        if (track.band != band) continue;
+        if (band != BAND_LASER && abs(track.frequency - (int)freqMhz) > LOCKOUT_FREQ_TOLERANCE_MHZ) continue;
+        track.lastSeenMs = millis();
+        if (!fix) continue;
+        if (strength > track.bestStrength) {
+            track.bestStrength = strength;
+            track.firstBest = *fix;
+            track.lastBest = *fix;
+        } else if (strength == track.bestStrength) {
+            track.lastBest = *fix;
+        }
+    }
+}
+
+void serviceLockoutTracking(bool alertsEnded) {
+    std::vector<LockoutTrack> finished;
+    {
+        std::lock_guard<std::mutex> lock(tracksMutex);
+        if (tracks.empty()) return;
+        const uint32_t now = millis();
+        for (auto it = tracks.begin(); it != tracks.end();) {
+            if (alertsEnded || now - it->lastSeenMs >= TRACK_LOST_MS || now - it->startedMs >= TRACK_MAX_MS) {
+                finished.push_back(*it);
+                it = tracks.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    if (finished.empty()) return;
+
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(lockoutsMutex);
+        for (const LockoutTrack &track : finished) {
+            // The middle of the strongest stretch: a strong source reads full strength over a
+            // distance, and the source sits about halfway along it.
+            const double latitude = (track.firstBest.latitude + track.lastBest.latitude) / 2;
+            const double longitude = (track.firstBest.longitude + track.lastBest.longitude) / 2;
+            const LockoutFix &endOfBest = track.lastBest;  // speed and course: from the end of that stretch
+            for (LockoutEntry &lockout : lockouts) {
+                if (lockout.timestamp != track.timestamp || lockout.band != track.band ||
+                    lockout.frequency != track.frequency) continue;
+                if (lockout.latitude == latitude && lockout.longitude == longitude &&
+                    lockout.strength == track.bestStrength) break;
+                Serial.printf("Lockouts: %s %d MHz moved %.0f m to the strongest point (%u bars)\n",
+                    lockoutBandName(lockout.band), lockout.frequency,
+                    distanceMeters(lockout.latitude, lockout.longitude, latitude, longitude), track.bestStrength);
+                lockout.latitude = latitude;
+                lockout.longitude = longitude;
+                lockout.strength = track.bestStrength;
+                lockout.speed = endOfBest.speed;
+                lockout.course = endOfBest.course;
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (changed) saveLockouts();
+}

@@ -39,4 +39,21 @@ bool deleteLockout(size_t index, uint32_t timestamp);
 // Is there an active lockout for this band and frequency within radiusMeters of the position?
 bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqMhz, int radiusMeters);
 
+// Placing a new manual lockout. A long-press saves the lockout where the car is; the alert is
+// then followed until it ends, and the lockout is moved to the middle of the stretch where the
+// alert was strongest, which is closer to the source.
+struct LockoutFix {
+    double latitude;
+    double longitude;
+    int speed;
+    int course;
+};
+// Start following a lockout just added with addLockout.
+void trackNewLockout(const LockoutEntry &entry);
+// Each alert table, with the current alerts (CurrentAlert, v1_packet.h); fix is null without GPS.
+void updateLockoutTracking(uint8_t band, uint16_t freqMhz, uint8_t strength, const LockoutFix *fix);
+// From the main loop: finish tracking that is done (alert gone for a while, alerts ended, or too
+// long) and save any lockout that moved. alertsEnded: no alerts on the V1 any more.
+void serviceLockoutTracking(bool alertsEnded);
+
 #endif

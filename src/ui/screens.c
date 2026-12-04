@@ -69,9 +69,13 @@ void update_alert_rows(int num_alerts, const char* frequencies[], bool muted, bo
         return;
     }
 
+    const uint8_t lock_mask = get_var_rowLockMask();
     for (int i = 0; i < MAX_ALERT_ROWS; i++) {
         if (i < num_alerts) {
-            if (muted && muteToGray) {
+            if (lock_mask & (1 << i)) {
+                lv_obj_set_style_text_color(alert_rows[i], lv_color_hex(get_var_lockoutColor()), LV_PART_MAIN | LV_STATE_DEFAULT);
+            }
+            else if (muted && muteToGray) {
                 lv_obj_set_style_text_color(alert_rows[i], lv_color_hex(gray_color), LV_PART_MAIN | LV_STATE_DEFAULT);
             } 
             else {
@@ -103,6 +107,10 @@ void update_alert_arrows(int num_alerts, const char* directions[], bool muted, b
             }
 
             if (alert_directions[i] != NULL) {
+                // Locked-out rows get their arrow tinted the lockout color (the small arrows have alpha).
+                const bool locked = get_var_rowLockMask() & (1 << i);
+                lv_obj_set_style_img_recolor(alert_directions[i], lv_color_hex(get_var_lockoutColor()), LV_PART_MAIN | LV_STATE_DEFAULT);
+                lv_obj_set_style_img_recolor_opa(alert_directions[i], locked ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_MAIN | LV_STATE_DEFAULT);
                 lv_obj_clear_flag(alert_directions[i], LV_OBJ_FLAG_HIDDEN);
             }
         } else {
@@ -184,7 +192,9 @@ void update_signal_bars(int num_visible) {
         if (i < num_visible) {
             uint32_t bar_color = default_color;
 
-            if (muted && muteToGray) {
+            if (get_var_lockoutDisplay()) {
+                bar_color = get_var_lockoutColor();
+            } else if (muted && muteToGray) {
                 bar_color = gray_color;
             } else if (colorBars) {
                 bar_color = get_bar_color(i);
@@ -694,6 +704,7 @@ void tick_alertTable() {
     static int lastTableSize = -1;
     //static bool lastVisibility = false;
     static bool lastMuteState = false;
+    static uint8_t lastLockMask = 0;
 
     // gather current state
     int currentSize = get_var_alertTableSize();
@@ -712,9 +723,11 @@ void tick_alertTable() {
     //}
 
     // update alert table content based on size change OR mute status change
-    if (currentVisibility && (currentSize != lastTableSize || currentMute != lastMuteState)) {
+    uint8_t currentLockMask = get_var_rowLockMask();
+    if (currentVisibility && (currentSize != lastTableSize || currentMute != lastMuteState || currentLockMask != lastLockMask)) {
         lastTableSize = currentSize;
         lastMuteState = currentMute;
+        lastLockMask = currentLockMask;
 
         if (currentSize > 0) {
             LV_LOG_INFO("update alert table content");
@@ -741,17 +754,24 @@ void tick_screen_main() {
     static bool barsCleared = true;
     static bool idleStateSet = false;
 
-    static bool lastColorState = false;
+    static int lastColorState = ALERT_COLOR_NORMAL;
+    static uint32_t lastLockoutColor = 0;
     static int lastNumBars = -1;    
         
     bool muted = get_var_muted();
     bool muteToGray = get_var_muteToGray();
     bool displayGray = (muted && muteToGray); // true if muted and muteToGray is enabled
+    // Lockout color wins over gray: a locked-out alert is muted too, but should read as a lockout.
+    int colorState = get_var_lockoutDisplay() ? ALERT_COLOR_LOCKOUT
+                   : displayGray ? ALERT_COLOR_GRAY : ALERT_COLOR_NORMAL;
+    uint32_t lockoutColor = get_var_lockoutColor();
 
-    if (displayGray != lastColorState) {
-        update_alert_display(displayGray);
+    if (colorState != lastColorState ||
+        (colorState == ALERT_COLOR_LOCKOUT && lockoutColor != lastLockoutColor)) {
+        update_alert_display(colorState);
         update_signal_bars(numBars); 
-        lastColorState = displayGray;
+        lastColorState = colorState;
+        lastLockoutColor = lockoutColor;
         lastNumBars = numBars;
     } else if (numBars != lastNumBars) {
         update_signal_bars(numBars);
@@ -930,9 +950,9 @@ void tick_screen_main() {
         LV_LOG_INFO("No alerts present; set idleState");
         //exit_laser_mode();
 
-        if (displayGray != lastColorState) {
-            update_alert_display(displayGray);
-            lastColorState = displayGray;
+        if (colorState != lastColorState) {
+            update_alert_display(colorState);
+            lastColorState = colorState;
         }
         
         lv_obj_t * objs_to_hide[] = {

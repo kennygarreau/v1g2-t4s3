@@ -87,6 +87,9 @@ void set_var_alertTableSize(int value);
 int get_var_alertTableSize();
 const char** get_var_frequencies();
 const char** get_var_directions();
+bool get_var_lockoutDisplay();     // every current alert is locked out: draw in the lockout color
+uint32_t get_var_lockoutColor();   // 0xRRGGBB
+uint8_t get_var_rowLockMask();     // bit i: alert table row i is locked out
 
 bool get_var_kAlert();
 bool get_var_kaAlert();
@@ -114,6 +117,7 @@ bool get_var_arrowPrioRear();
 #ifdef __cplusplus
 }
 void set_var_frequencies(const std::vector<AlertTableData>& alertDataList);
+bool detectorReportsMuted();  // the mute state the V1 last reported
 
 #endif
 

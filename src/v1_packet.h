@@ -102,6 +102,7 @@ struct CurrentAlert {
     uint16_t freqMhz;   // 0 for laser
     uint8_t strength;   // bars
     Direction dir;
+    bool lockedOut;     // a saved lockout covers it here (needs a GPS fix)
 };
 
 // The alerts in the latest complete alert table. Still holds the last alerts during the
@@ -145,6 +146,10 @@ void checkBandTimeouts();
 void noteAlertTableActive();
 void noteAlertTableEmpty();
 void processAlertHold();
+
+// Lockouts on the display: true while every current alert is locked out and the lockout
+// color is on. Read by the LVGL task.
+bool lockoutDisplayActive();
 
 using alertsVectorRaw = std::vector<std::vector<uint8_t>>;
 // Alert log buffer, flushed to /logs every 2 minutes. Written by the BLE task and read or

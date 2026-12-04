@@ -47,8 +47,9 @@ void pruneOldLogFiles() {
     std::vector<String> files;
     File file = root.openNextFile();
     while (file) {
+        // name() is only the file name ("20790.jsonl"); remove() needs the full path.
         if (!file.isDirectory() && String(file.name()).endsWith(".jsonl")) {
-            files.push_back(String(file.name()));
+            files.push_back("/logs/" + String(file.name()));
         }
         file = root.openNextFile();
     }
@@ -57,8 +58,8 @@ void pruneOldLogFiles() {
 
     while (files.size() > MAX_LOG_FILES) {
         String toDelete = files.front();
-        Serial.printf("Deleting old log file: %s\n", toDelete.c_str());
-        LittleFS.remove(toDelete);
+        if (LittleFS.remove(toDelete)) Serial.printf("Deleted old log file: %s\n", toDelete.c_str());
+        else Serial.printf("Could not delete old log file: %s\n", toDelete.c_str());
         files.erase(files.begin());
     }
     Serial.printf("Log files retained: %d\n", files.size());
