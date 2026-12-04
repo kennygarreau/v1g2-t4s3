@@ -18,7 +18,6 @@ void displayTestTask(void *pvParameters);
 void processingTask(void *pvParameters);
 void processMuteFeedback();
 
-//double haversineDistance(double lat1, double lon1, double lat2, double lon2);
 const char *getVersion();
 void main_press_handler(lv_event_t * e);
 bool get_var_proxyConnected();

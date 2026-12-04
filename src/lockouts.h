@@ -1,0 +1,42 @@
+#ifndef LOCKOUTS_H
+#define LOCKOUTS_H
+
+#include <Arduino.h>
+#include <vector>
+#include "v1_config.h"
+
+// Bands a lockout may be saved for (lockoutSettings.bands)
+enum LockoutBandBit : uint8_t {
+    LOCKOUT_BAND_X     = 1 << 0,
+    LOCKOUT_BAND_K     = 1 << 1,
+    LOCKOUT_BAND_KA    = 1 << 2,
+    LOCKOUT_BAND_LASER = 1 << 3,
+};
+constexpr uint8_t LOCKOUT_BANDS_DEFAULT = LOCKOUT_BAND_X | LOCKOUT_BAND_K;
+constexpr uint8_t LOCKOUT_BANDS_ALL = LOCKOUT_BAND_X | LOCKOUT_BAND_K | LOCKOUT_BAND_KA | LOCKOUT_BAND_LASER;
+
+// A lockout matches an alert on the same band within this many MHz (laser has no frequency).
+constexpr uint16_t LOCKOUT_FREQ_TOLERANCE_MHZ = 10;
+
+// The bit for a Band (v1_packet.h); 0 for bands that are never locked out (Ku, none).
+uint8_t lockoutBandBit(uint8_t band);
+const char *lockoutBandName(uint8_t band);
+
+// Load the saved lockouts from flash; call once at boot, after LittleFS is mounted.
+void loadLockouts();
+
+// A copy of the list, for the web pages.
+std::vector<LockoutEntry> copyLockouts();
+size_t lockoutCount();
+
+// Add a lockout and save the list. False if the save failed (the lockout is still kept until reboot).
+bool addLockout(const LockoutEntry &entry);
+
+// Delete the lockout at index, if it is still the one created at timestamp (the list may
+// have changed since the page was loaded). Saves the list. False if no such lockout.
+bool deleteLockout(size_t index, uint32_t timestamp);
+
+// Is there an active lockout for this band and frequency within radiusMeters of the position?
+bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqMhz, int radiusMeters);
+
+#endif

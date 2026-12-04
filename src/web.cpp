@@ -14,6 +14,7 @@
 #include "LittleFS.h"
 #include "esp_task_wdt.h"
 #include "gps.h"
+#include "lockouts.h"
 
 constexpr size_t FLUSH_THRESHOLD = 100; // Flush at 100 entries in memory
 
@@ -35,8 +36,6 @@ const char *lockoutFieldNames[] = {
 const char* logFieldNames[] = {
     "ts", "lat", "long", "speed", "course", "str", "dir", "freq"
 };
-
-extern std::vector<LockoutEntry> *lockoutList;
 
 // Sent in place of stored passwords; a password that comes back as this is left unchanged.
 static const char *PASSWORD_MASK = "********";
@@ -683,12 +682,13 @@ void setupWebServer()
     server.on("/lockouts", HTTP_GET, [](AsyncWebServerRequest *request) {
         JsonDocument jsonDoc;
         JsonArray lockoutArray = jsonDoc.createNestedArray("lockouts");
-        static const std::vector<LockoutEntry> noLockouts;
-        // Nothing adds lockouts yet; this needs a lock once lockouts are saved (Phase 1).
-        const std::vector<LockoutEntry> &lockouts = lockoutList ? *lockoutList : noLockouts;
+        const std::vector<LockoutEntry> lockouts = copyLockouts();
     
-        for (const auto &lockout : lockouts) {
+        for (size_t index = 0; index < lockouts.size(); index++) {
+            const LockoutEntry &lockout = lockouts[index];
             JsonObject sectionObj = lockoutArray.createNestedObject();
+            sectionObj["id"] = index;  // with "ts", identifies the lockout to /lockouts/delete
+            sectionObj["band"] = lockoutBandName(lockout.band);
     
             for (int i = 0; i < LOCKOUT_FIELD_COUNT; i++) {
                 switch (i) {
@@ -848,6 +848,7 @@ void setupWebServer()
         jsonDoc["setLockoutColor"] = autoLockoutSettings.setLockoutColor;
         jsonDoc["requiredAlertCount"] = autoLockoutSettings.requiredAlerts;
         jsonDoc["inactiveTime"] = autoLockoutSettings.inactiveTime;
+        jsonDoc["lockoutBands"] = autoLockoutSettings.bands;
 
         String jsonResponse;
         serializeJson(jsonDoc, jsonResponse);
@@ -1077,10 +1078,26 @@ void setupWebServer()
                 preferences.putInt("lockoutRadius", autoLockoutSettings.radius);
             if (intInRange("inactiveTime", 1, 12, autoLockoutSettings.inactiveTime))        // months
                 preferences.putInt("inactiveTime", autoLockoutSettings.inactiveTime);
+            if (doc.containsKey("lockoutBands")) {
+                int bands = doc["lockoutBands"] | -1;
+                if (bands >= 0 && bands <= LOCKOUT_BANDS_ALL) {
+                    autoLockoutSettings.bands = bands;
+                    preferences.putUChar("lockoutBands", autoLockoutSettings.bands);
+                } else {
+                    rejected += rejected.isEmpty() ? "lockoutBands" : ", lockoutBands";
+                }
+            }
             if (doc.containsKey("lockoutColor")) {
-                autoLockoutSettings.lockoutColor = hexToUint32(doc["lockoutColor"].as<String>());
-                Serial.println("lockoutColor: " + String(autoLockoutSettings.lockoutColor));
-                preferences.putUInt("lockoutColor", autoLockoutSettings.lockoutColor);
+                // "#rrggbb" only: hexToUint32 turns anything else into black.
+                String color = doc["lockoutColor"].as<String>();
+                bool valid = color.length() == 7 && color[0] == '#';
+                for (int i = 1; valid && i < 7; i++) valid = isxdigit((unsigned char)color[i]);
+                if (valid) {
+                    autoLockoutSettings.lockoutColor = hexToUint32(color);
+                    preferences.putUInt("lockoutColor", autoLockoutSettings.lockoutColor);
+                } else {
+                    rejected += rejected.isEmpty() ? "lockoutColor" : ", lockoutColor";
+                }
             }
             preferences.end();
 
@@ -1094,6 +1111,23 @@ void setupWebServer()
     lockoutSettingsHandler->setMethod(HTTP_POST);
     lockoutSettingsHandler->setMaxContentLength(2048);
     server.addHandler(lockoutSettingsHandler);
+
+    auto *lockoutDeleteHandler = new AsyncCallbackJsonWebHandler("/lockouts/delete",
+        [](AsyncWebServerRequest *request, JsonVariant &json) {
+            JsonObject doc = json.as<JsonObject>();
+            if (doc.isNull() || !doc["id"].is<unsigned int>() || !doc["ts"].is<unsigned long>()) {
+                request->send(400, "application/json", "{\"error\": \"Expected {id, ts}\"}");
+                return;
+            }
+            if (!deleteLockout(doc["id"].as<unsigned int>(), doc["ts"].as<uint32_t>())) {
+                request->send(404, "application/json", "{\"error\": \"Lockout not found; reload the page\"}");
+                return;
+            }
+            request->send(200, "application/json", "{\"message\": \"Lockout deleted\"}");
+    });
+    lockoutDeleteHandler->setMethod(HTTP_POST);
+    lockoutDeleteHandler->setMaxContentLength(256);
+    server.addHandler(lockoutDeleteHandler);
 
     auto *settingsHandler = new AsyncCallbackJsonWebHandler("/updateSettings",
         [](AsyncWebServerRequest *request, JsonVariant &json) {

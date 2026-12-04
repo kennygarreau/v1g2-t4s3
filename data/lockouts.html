@@ -41,12 +41,25 @@
     </nav>
 
     <!-- Collapsible settings -->
-    <p id="toggleSettings">Auto-Lockout Settings ▼</p>
+    <p id="toggleSettings">Lockout Settings ▼</p>
 
     <div id="settingsContainer">
         <form id="settingsForm" style="margin-top:0;">
             <div class="card">
                 <div class="form-grid">
+                    <div class="field full-width">
+                        <label>Bands that can be locked out</label>
+                        <div class="filter-row" id="lockoutBands">
+                            <label><input type="checkbox" data-bit="1"> X</label>
+                            <label><input type="checkbox" data-bit="2"> K</label>
+                            <label><input type="checkbox" data-bit="4"> Ka</label>
+                            <label><input type="checkbox" data-bit="8"> Laser</label>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label for="lockoutColor">Lockout Color</label>
+                        <input type="color" id="lockoutColor" name="lockoutColor" value="#9d4edd">
+                    </div>
                     <div class="field">
                         <label for="enableLockouts">Enable Auto Lockouts</label>
                         <select id="enableLockouts" name="enableLockouts">
@@ -129,6 +142,7 @@
                     <label><input type="checkbox" id="filter-x" checked> X-band</label>
                     <label><input type="checkbox" id="filter-k" checked> K-band</label>
                     <label><input type="checkbox" id="filter-ka" checked> Ka-band</label>
+                    <label><input type="checkbox" id="filter-laser" checked> Laser</label>
                 </div>
             </div>
 
@@ -147,6 +161,7 @@
                         <th>Count</th>
                         <th>Course</th>
                         <th>Active</th>
+                        <th></th>
                     </tr>
                 </thead>
                 <tbody>

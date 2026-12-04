@@ -7,16 +7,13 @@
 #include "wifi.h"
 #include <vector>
 
-#define FIRMWARE_VERSION "1.8.0"
+#define FIRMWARE_VERSION "1.9.0a"
 #define BAUD_RATE 9600
 #define FULLY_CHARGED_VOLTAGE 4124
 #define EMPTY_VOLTAGE 3100
 #define MAX_ALERTS 4
 #define MAX_WIFI_NETWORKS 4
 
-#define MUTING_RADIUS_KM 0.8
-#define LAT_OFFSET 0.008 // Roughly 0.8 km in degrees latitude (~800m)
-#define LON_OFFSET LAT_OFFSET
 #define MAX_LOCATIONS 50000
 
 //#define KBLOCK1 24.199 // +/- .005 (5 MHz) Honda
@@ -59,6 +56,7 @@ struct LockoutEntry {
     uint8_t counter;
     bool active; // 0: inactive, 1: active
     bool entryType; // 0: auto 1: manual
+    uint8_t band;   // Band (v1_packet.h): BAND_X, BAND_K, BAND_KA or BAND_LASER
 };
 
 /**
@@ -86,7 +84,6 @@ struct LogEntry {
     uint8_t padding;
 };
 
-//extern std::vector<LockoutEntry> savedLockoutLocations;
 
 struct lockoutSettings {
     bool enable;
@@ -97,6 +94,7 @@ struct lockoutSettings {
     bool setLockoutColor;
     uint32_t lockoutColor;
     int inactiveTime;
+    uint8_t bands;  // LOCKOUT_BAND_* bits (lockouts.h): bands that may be locked out
 };
 
 struct RadarPacket {

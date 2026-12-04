@@ -8,6 +8,7 @@
 #include "math.h"
 #include "time.h"
 #include "ble.h"
+#include "lockouts.h"
 #include <atomic>
 
 std::string v1LogicMode = "";
@@ -50,33 +51,6 @@ static void requestConfirmedUnmute() {
     }
 }
 
-//int locationCount = 0;
-/*
-void checkProximityForMute(double currentLat, double currentLon) {
-    if (locationCount == 0) return;
-
-    for (int i = 0; i < locationCount; i++) {
-        double latDiff = fabs(currentLat - savedLockoutLocations[i].latitude);
-        double lonDiff = fabs(currentLon - savedLockoutLocations[i].longitude);
-
-        // Quick bounding box check
-        if (latDiff > LAT_OFFSET || lonDiff > LON_OFFSET) continue;
-
-        // Precise Haversine distance check
-        double distance = haversineDistance(
-            savedLockoutLocations[i].latitude, savedLockoutLocations[i].longitude, currentLat, currentLon
-        );
-
-        if (distance <= MUTING_RADIUS_KM) {
-            Serial.println("Auto-mute activated!");
-            if (bt_connected && clientWriteCharacteristic) {
-                clientWriteCharacteristic->writeValue((uint8_t*)Packet::reqMuteOn(), 7, false);
-            }
-            return;
-        }
-    }
-}
-*/
 
 extern "C" const char *getVersion() {
     return FIRMWARE_VERSION;
@@ -256,6 +230,61 @@ extern "C" bool get_var_usev1cle() {
     return settings.useV1LE;
 }
 
+// Long-press on an unmuted alert: save a lockout here for each current alert on a band that may
+// be locked out (Lockout Settings). Alerts already locked out here are skipped.
+static void lockOutCurrentAlerts() {
+    if (!gpsAvailable) {
+        show_popup("No GPS Fix");
+        return;
+    }
+    if (!xSemaphoreTake(gpsDataMutex, pdMS_TO_TICKS(50))) return;
+    const double latitude = gpsData.latitude;
+    const double longitude = gpsData.longitude;
+    const uint32_t now = gpsData.rawTime;
+    const int speed = gpsData.speed;
+    const int course = static_cast<int>(lroundf(gpsData.course)) % 360;
+    xSemaphoreGive(gpsDataMutex);
+
+    int saved = 0, alreadyLocked = 0, notLockable = 0;
+    for (const CurrentAlert &alert : copyCurrentAlerts()) {
+        if (!(lockoutBandBit(alert.band) & autoLockoutSettings.bands)) {
+            notLockable++;
+            continue;
+        }
+        if (isLockedOut(latitude, longitude, alert.band, alert.freqMhz, autoLockoutSettings.radius)) {
+            alreadyLocked++;  // also catches the same alert listed twice
+            continue;
+        }
+        LockoutEntry entry = {};
+        entry.latitude = latitude;
+        entry.longitude = longitude;
+        entry.timestamp = now;
+        entry.lastSeen = now;
+        entry.speed = speed;
+        entry.course = course;
+        entry.strength = alert.strength;
+        entry.direction = alert.dir;
+        entry.frequency = alert.freqMhz;
+        entry.counter = 1;
+        entry.active = true;
+        entry.entryType = true;  // manual
+        entry.band = alert.band;
+        addLockout(entry);
+        saved++;
+        Serial.printf("Lockout saved: %s %u MHz at %.6f, %.6f\n",
+            lockoutBandName(alert.band), alert.freqMhz, latitude, longitude);
+    }
+
+    if (saved > 1) {
+        char text[24];
+        snprintf(text, sizeof(text), "%d Lockouts Saved", saved);
+        show_popup(text);
+    }
+    else if (saved == 1) show_popup("Lockout Saved");
+    else if (alreadyLocked) show_popup("Already Locked Out");
+    else if (notLockable) show_popup("Band Not Lockable");
+}
+
 extern "C" void main_press_handler(lv_event_t * e) {
 
     static bool long_press_detected = false;
@@ -272,7 +301,8 @@ extern "C" void main_press_handler(lv_event_t * e) {
         long_press_detected = true;
         Serial.println("long press detected");
         if (alertPresent) {
-            requestConfirmedUnmute();
+            if (detectorReportedMuted.load()) requestConfirmedUnmute();
+            else lockOutCurrentAlerts();
             return;
         }
         uint8_t newMode;
@@ -297,22 +327,6 @@ extern "C" void main_press_handler(lv_event_t * e) {
             needsMode = true;
           }
 
-        /* // TODO: figure out what to do here
-        if (bt_connected && gpsAvailable && alertPresent) {
-            LockoutEntry thisLockout;
-            if (xSemaphoreTake(gpsDataMutex, portMAX_DELAY)) {
-                thisLockout.timestamp = gpsData.rawTime;
-                thisLockout.latitude = gpsData.latitude;
-                thisLockout.longitude = gpsData.longitude;
-                thisLockout.entryType = "manual";
-
-                xSemaphoreGive(gpsDataMutex);
-            }
-
-            Serial.printf("%u: Locking out lat: %f, lon: %f\n", thisLockout.timestamp, thisLockout.latitude, thisLockout.longitude);
-            show_popup("Lockout Stored");
-        }
-        */
     }
     // SHORT_CLICKED rather than CLICKED: LVGL sends CLICKED after a long press too, once
     // RELEASED has already cleared long_press_detected, which would re-mute right after a

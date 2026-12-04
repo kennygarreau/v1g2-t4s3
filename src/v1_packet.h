@@ -96,6 +96,18 @@ struct AlertToLog {
     Direction dir;
 };
 
+// One alert from the V1's latest alert table, for code outside the decoder (lockouts).
+struct CurrentAlert {
+    Band band;
+    uint16_t freqMhz;   // 0 for laser
+    uint8_t strength;   // bars
+    Direction dir;
+};
+
+// The alerts in the latest complete alert table. Still holds the last alerts during the
+// short hold after they end (alertPresent stays true for that time too).
+std::vector<CurrentAlert> copyCurrentAlerts();
+
 enum class PhotoRadarType : uint8_t {
     None            = 0,
     MRCT            = 1,

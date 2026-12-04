@@ -6,6 +6,7 @@ document.addEventListener("DOMContentLoaded", function () {
     const filterX = document.getElementById("filter-x");
     const filterK = document.getElementById("filter-k");
     const filterKa = document.getElementById("filter-ka");
+    const filterLaser = document.getElementById("filter-laser");
   
     function filterTable() {
       const rows = document.querySelectorAll('#lockoutTable tbody tr[data-lat]');
@@ -16,9 +17,10 @@ document.addEventListener("DOMContentLoaded", function () {
         const kaBand = row.classList.contains('Ka');
         const kBand = row.classList.contains('K');
         const xBand = row.classList.contains('X');
+        const laserBand = row.classList.contains('Laser');
   
         const matchesType = (filterAuto.checked && isAuto) || (filterManual.checked && isManual);
-        const matchesBand = (filterK.checked && kBand) || (filterKa.checked && kaBand) || (filterX.checked && xBand);
+        const matchesBand = (filterK.checked && kBand) || (filterKa.checked && kaBand) || (filterX.checked && xBand) || (filterLaser.checked && laserBand);
   
         if (matchesType && matchesBand) {
           row.style.display = ''; // Show
@@ -33,6 +35,8 @@ document.addEventListener("DOMContentLoaded", function () {
     filterX.addEventListener('change', filterTable);
     filterK.addEventListener('change', filterTable);
     filterKa.addEventListener('change', filterTable);
+    filterLaser.addEventListener('change', filterTable);
+    window.applyLockoutFilters = filterTable;
   
     filterTable();
   });
@@ -46,12 +50,12 @@ document.addEventListener("DOMContentLoaded", function () {
             console.log("Fetched lockouts:", data);
             
             if (data.lockouts && Array.isArray(data.lockouts)) {
-                lockoutData = lockoutData = data.lockouts.map(entry => ({
+                lockoutData = data.lockouts.map(entry => ({
                     ...entry,
-                    band: getBandFromFrequency(entry.freq)
+                    band: entry.band || getBandFromFrequency(entry.freq)
                 }));
                 populateLockoutTable(lockoutData);
-                addRowClickHandlers();
+                if (window.applyLockoutFilters) window.applyLockoutFilters();
             } else {
                 console.error("Invalid JSON structure: 'lockouts' field missing or not an array");
             }
@@ -100,20 +104,47 @@ document.addEventListener("DOMContentLoaded", function () {
                 <td>${entry.type ? "Manual" : "Auto"}</td>
                 <td>${entry.lat.toFixed(6)}</td>
                 <td>${entry.lon.toFixed(6)}</td>
-                <td>${entry.dir ? "Rear" : "Front"}</td>
+                <td>${directionName(entry.dir)}</td>
                 <td>${entry.band}</td>
-                <td>${entry.freq || "N/A"}</td>
+                <td>${entry.band === "Laser" ? "-" : (entry.freq || "N/A")}</td>
                 <td>${entry.spd ? `${entry.spd} mph` : "N/A"}</td>
-                <td>${entry.str ? `${entry.str} dB` : "N/A"}</td>
+                <td>${entry.str ? `${entry.str} bars` : "N/A"}</td>
                 <td>${entry.cnt}</td>
-                <td>${entry.course ? `${entry.course}°` : "N/A"}</td>
+                <td>${entry.course != null ? `${entry.course}°` : "N/A"}</td>
                 <td>${entry.act ? "Active" : "Inactive"}</td>
+                <td><button class="btn btn-ghost lockout-delete" style="padding:3px 10px; font-size:12px;">Delete</button></td>
             `;
+            row.querySelector('.lockout-delete').addEventListener('click', (event) => {
+                event.stopPropagation(); // not a click on the row, which opens the map
+                deleteLockout(entry);
+            });
     
             tableBody.appendChild(row);
         });
     }
     
+    function directionName(dir) {
+        return { 1: "Front", 2: "Side", 3: "Rear" }[dir] || "N/A";
+    }
+
+    async function deleteLockout(entry) {
+        const what = entry.band === "Laser" ? "Laser" : `${entry.band} ${entry.freq} MHz`;
+        if (!confirm(`Delete the ${what} lockout from ${new Date(entry.ts * 1000).toLocaleString()}?`)) return;
+        try {
+            const response = await fetch('/lockouts/delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: entry.id, ts: entry.ts }),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) alert('Could not delete the lockout: ' + (result.error || `HTTP ${response.status}`));
+        } catch (error) {
+            alert('Could not delete the lockout');
+        }
+        fetchLockouts();
+    }
+
+    addRowClickHandlers();
     window.onload = fetchLockouts;
 
     function exportToCSV() {
@@ -123,21 +154,21 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     
         let csvContent = "data:text/csv;charset=utf-8,";
-        csvContent += "Timestamp,Latitude,Longitude,Type,Frequency,Direction,Speed,Strength,Counter,Course,Status\n"; // Header row
+        csvContent += "Timestamp,Latitude,Longitude,Type,Band,Frequency,Direction,Speed,Strength,Counter,Course,Status\n"; // Header row
     
         lockoutData.forEach(entry => {
             const row = [
-                entry.ts ? new Date(entry.ts * 1000).toLocaleString() : "N/A",
+                entry.ts ? `"${new Date(entry.ts * 1000).toLocaleString()}"` : "N/A",
                 entry.lat?.toFixed(6) || "N/A",
                 entry.lon?.toFixed(6) || "N/A",
                 entry.type ? "Manual" : "Auto",
                 entry.band || "N/A",
                 entry.freq || "N/A",
-                entry.dir ? "Rear" : "Front",
+                directionName(entry.dir),
                 entry.spd ? `${entry.spd} mph` : "N/A",
-                entry.str ? `${entry.str} dB` : "N/A",
+                entry.str ? `${entry.str} bars` : "N/A",
                 entry.cnt,
-                entry.course ? `${entry.course}°` : "N/A",
+                entry.course != null ? `${entry.course}°` : "N/A",
                 entry.act ? "Active" : "Inactive"
             ].join(",");
             
@@ -243,11 +274,20 @@ document.addEventListener('DOMContentLoaded', () => {
     const form = document.getElementById('settingsForm');
     if (!form) return;
 
+    const bandBoxes = [...document.querySelectorAll('#lockoutBands input[type="checkbox"]')];
+    const colorInput = document.getElementById('lockoutColor');
+
     async function loadLockoutSettings() {
         try {
             const response = await fetch('/lockout-settings');
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const settings = await response.json();
+            if (settings.lockoutBands !== undefined) {
+                bandBoxes.forEach(box => { box.checked = (settings.lockoutBands & Number(box.dataset.bit)) !== 0; });
+            }
+            if (colorInput && settings.lockoutColor !== undefined) {
+                colorInput.value = '#' + Number(settings.lockoutColor).toString(16).padStart(6, '0');
+            }
             for (const [id, { key }] of Object.entries(LOCKOUT_SETTING_FIELDS)) {
                 const select = document.getElementById(id);
                 if (!select || settings[key] === undefined) continue;
@@ -271,6 +311,8 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!select) continue;
             body[key] = type === 'bool' ? select.value === 'true' : parseInt(select.value, 10);
         }
+        body.lockoutBands = bandBoxes.reduce((bits, box) => box.checked ? bits | Number(box.dataset.bit) : bits, 0);
+        if (colorInput) body.lockoutColor = colorInput.value;
         try {
             const response = await fetch('/updateLockoutSettings', {
                 method: 'POST',

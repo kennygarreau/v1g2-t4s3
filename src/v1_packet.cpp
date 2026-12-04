@@ -18,6 +18,14 @@ uint8_t lastReceivedBands = 0;
 
 std::vector<LogEntry> logHistory;
 std::mutex logHistoryMutex;
+
+static std::vector<CurrentAlert> currentAlerts;
+static std::mutex currentAlertsMutex;
+
+std::vector<CurrentAlert> copyCurrentAlerts() {
+    std::lock_guard<std::mutex> lock(currentAlertsMutex);
+    return currentAlerts;
+}
 alertsVectorRaw alertTableRaw;
 Config globalConfig;
 
@@ -301,11 +309,13 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
     int rearStrengthVal = 0;
     uint16_t freqMhz = 0;
     float freqGhz;
-    Direction dir;
-    Band bnd;
+    Direction dir = DIR_NONE;
+    Band bnd = BAND_NONE;
 
     std::vector<AlertToLog> alertsToLog;
     alertsToLog.reserve(alerts.size());
+    std::vector<CurrentAlert> tableAlerts;
+    tableAlerts.reserve(alerts.size());
 
     std::vector<AlertTableData> alertDataList;
     AlertTableData newAlertData = {alertCountValue, {}, {}, 0, 0};
@@ -421,7 +431,12 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
             if (gpsAvailable && strength >= autoLockoutSettings.minThreshold) {
                 alertsToLog.push_back({freqMhz, strength, dir});
             }
+            tableAlerts.push_back({bnd, bnd == BAND_LASER ? (uint16_t)0 : freqMhz, strength, dir});
         }
+    }
+    {
+        std::lock_guard<std::mutex> lock(currentAlertsMutex);
+        currentAlerts.swap(tableAlerts);
     }
 
     // Copy the GPS fields first so the GPS lock and the log lock are never held together.

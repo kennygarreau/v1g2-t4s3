@@ -16,13 +16,13 @@
 #include <ui/ui.h>
 #include "utils.h"
 #include "gps.h"
+#include "lockouts.h"
 #include "esp_flash.h"
 
 AsyncWebServer server(80);
 //SemaphoreHandle_t xWiFiLock = NULL;
 
 static bool laserAlert = false;
-std::vector<LockoutEntry> *lockoutList;
 
 LilyGo_AMOLED amoled;
 
@@ -50,11 +50,12 @@ void loadLockoutSettings() {
   autoLockoutSettings.minThreshold = preferences.getInt("minThreshold", 3);
   autoLockoutSettings.enable = preferences.getBool("enable", false);
   autoLockoutSettings.learningTime = preferences.getInt("learningTime", 24);
-  autoLockoutSettings.lockoutColor = preferences.getUInt("lockoutColor", 0xBFBBA9);
+  autoLockoutSettings.lockoutColor = preferences.getUInt("lockoutColor", 0x9D4EDD); // violet
   autoLockoutSettings.setLockoutColor = preferences.getBool("setLockoutColor", true);
   autoLockoutSettings.requiredAlerts = preferences.getInt("requiredAlerts", 3);
   autoLockoutSettings.radius = preferences.getInt("lockoutRadius", 800);
   autoLockoutSettings.inactiveTime = preferences.getInt("inactiveTime", 3); // months
+  autoLockoutSettings.bands = preferences.getUChar("lockoutBands", LOCKOUT_BANDS_DEFAULT) & LOCKOUT_BANDS_ALL;
   preferences.end();
 }
 
@@ -185,14 +186,7 @@ void setup()
 
   Serial.printf("Free heap after LittleFS init: %u\n", ESP.getFreeHeap());
 
-  lockoutList = (std::vector<LockoutEntry> *)ps_malloc(sizeof(std::vector<LockoutEntry>));
-  if (!lockoutList) {
-    Serial.println("Failed to allocate lockoutList in PSRAM");
-    return;
-  }
-
-  new (lockoutList) std::vector<LockoutEntry>();
-  Serial.println("Lockout list allocated in PSRAM.");
+  loadLockouts();
 
   gpsDataMutex = xSemaphoreCreateMutex();
 
