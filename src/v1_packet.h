@@ -3,6 +3,7 @@
 
 #include <string>
 #include <vector>
+#include <mutex>
 #include "v1_config.h"
 
 // Packet config
@@ -95,6 +96,19 @@ struct AlertToLog {
     Direction dir;
 };
 
+// One alert from the V1's latest alert table, for code outside the decoder (lockouts).
+struct CurrentAlert {
+    Band band;
+    uint16_t freqMhz;   // 0 for laser
+    uint8_t strength;   // bars
+    Direction dir;
+    bool lockedOut;     // a saved lockout covers it here (needs a GPS fix)
+};
+
+// The alerts in the latest complete alert table. Still holds the last alerts during the
+// short hold after they end (alertPresent stays true for that time too).
+std::vector<CurrentAlert> copyCurrentAlerts();
+
 enum class PhotoRadarType : uint8_t {
     None            = 0,
     MRCT            = 1,
@@ -133,8 +147,16 @@ void noteAlertTableActive();
 void noteAlertTableEmpty();
 void processAlertHold();
 
+// Lockouts on the display: true while every current alert is locked out and the lockout
+// color is on. Read by the LVGL task.
+bool lockoutDisplayActive();
+
 using alertsVectorRaw = std::vector<std::vector<uint8_t>>;
+// Alert log buffer, flushed to /logs every 2 minutes. Written by the BLE task and read or
+// cleared by the web server and the system manager task: hold logHistoryMutex for every
+// access, and only briefly (copy or swap the vector out rather than doing I/O under it).
 extern std::vector<LogEntry> logHistory;
+extern std::mutex logHistoryMutex;
 
 class PacketDecoder {
 private:

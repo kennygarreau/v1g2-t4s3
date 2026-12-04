@@ -1,0 +1,336 @@
+#include "lockouts.h"
+#include <LittleFS.h>
+#include <math.h>
+#include <mutex>
+#include "v1_packet.h"
+
+// The list lives in memory; every change rewrites /lockouts.bin in full. A save writes a
+// temporary file first and then swaps it in, so a power cut mid-save keeps the old list
+// (or, if it hits between the two steps, the new one is picked up from the temporary file).
+static const char *LOCKOUT_FILE = "/lockouts.bin";
+static const char *LOCKOUT_TEMP = "/lockouts.tmp";
+
+struct LockoutFileHeader {
+    uint32_t magic;       // LOCKOUT_MAGIC
+    uint16_t version;     // LOCKOUT_VERSION
+    uint16_t recordSize;  // sizeof(LockoutEntry) when written
+    uint32_t count;
+};
+static const uint32_t LOCKOUT_MAGIC = 0x314B4F4C; // "LOK1"
+static const uint16_t LOCKOUT_VERSION = 1;
+
+static std::vector<LockoutEntry> lockouts;
+static std::mutex lockoutsMutex;  // guards lockouts; held only briefly, never during flash I/O
+static std::mutex saveMutex;      // one save at a time, so saves land in order
+
+uint8_t lockoutBandBit(uint8_t band) {
+    switch (band) {
+        case BAND_X:     return LOCKOUT_BAND_X;
+        case BAND_K:     return LOCKOUT_BAND_K;
+        case BAND_KA:    return LOCKOUT_BAND_KA;
+        case BAND_LASER: return LOCKOUT_BAND_LASER;
+        default:         return 0;
+    }
+}
+
+bool isLockoutFreqTolerance(int mhz) {
+    for (int choice : LOCKOUT_FREQ_TOLERANCES) {
+        if (mhz == choice) return true;
+    }
+    return false;
+}
+
+const char *lockoutBandName(uint8_t band) {
+    switch (band) {
+        case BAND_X:     return "X";
+        case BAND_K:     return "K";
+        case BAND_KA:    return "Ka";
+        case BAND_LASER: return "Laser";
+        default:         return "Unknown";
+    }
+}
+
+static bool readLockoutFile(const char *path, std::vector<LockoutEntry> &out) {
+    File file = LittleFS.open(path, FILE_READ);
+    if (!file) return false;
+
+    LockoutFileHeader header;
+    bool ok = file.read(reinterpret_cast<uint8_t *>(&header), sizeof(header)) == sizeof(header) &&
+              header.magic == LOCKOUT_MAGIC && header.version == LOCKOUT_VERSION &&
+              header.recordSize == sizeof(LockoutEntry) &&
+              file.size() == sizeof(header) + header.count * sizeof(LockoutEntry);
+    if (ok) {
+        out.resize(header.count);
+        size_t bytes = header.count * sizeof(LockoutEntry);
+        ok = bytes == 0 || file.read(reinterpret_cast<uint8_t *>(out.data()), bytes) == bytes;
+    }
+    file.close();
+    if (!ok) {
+        out.clear();
+        Serial.printf("Lockouts: %s is not a valid lockout file\n", path);
+    }
+    return ok;
+}
+
+static bool saveLockouts() {
+    std::lock_guard<std::mutex> saveLock(saveMutex);
+    std::vector<LockoutEntry> snapshot = copyLockouts();
+
+    File file = LittleFS.open(LOCKOUT_TEMP, FILE_WRITE);
+    if (!file) {
+        Serial.println("Lockouts: could not open the temporary file");
+        return false;
+    }
+    LockoutFileHeader header = {LOCKOUT_MAGIC, LOCKOUT_VERSION, sizeof(LockoutEntry), (uint32_t)snapshot.size()};
+    size_t bytes = snapshot.size() * sizeof(LockoutEntry);
+    bool ok = file.write(reinterpret_cast<const uint8_t *>(&header), sizeof(header)) == sizeof(header) &&
+              (bytes == 0 || file.write(reinterpret_cast<const uint8_t *>(snapshot.data()), bytes) == bytes);
+    file.close();
+    if (!ok) {
+        Serial.println("Lockouts: write failed");
+        LittleFS.remove(LOCKOUT_TEMP);
+        return false;
+    }
+
+    if (LittleFS.exists(LOCKOUT_FILE)) LittleFS.remove(LOCKOUT_FILE);
+    if (!LittleFS.rename(LOCKOUT_TEMP, LOCKOUT_FILE)) {
+        Serial.println("Lockouts: could not replace the lockout file");
+        return false;
+    }
+    Serial.printf("Lockouts: saved %u\n", (unsigned)snapshot.size());
+    return true;
+}
+
+void loadLockouts() {
+    std::vector<LockoutEntry> loaded;
+    bool ok = readLockoutFile(LOCKOUT_FILE, loaded);
+    if (!ok && LittleFS.exists(LOCKOUT_TEMP)) {
+        // A save was cut off after removing the old file: the temporary file is the latest list.
+        ok = readLockoutFile(LOCKOUT_TEMP, loaded);
+        if (ok) LittleFS.rename(LOCKOUT_TEMP, LOCKOUT_FILE);
+    }
+    {
+        std::lock_guard<std::mutex> lock(lockoutsMutex);
+        lockouts.swap(loaded);
+    }
+    Serial.printf("Lockouts: loaded %u\n", (unsigned)lockoutCount());
+}
+
+std::vector<LockoutEntry> copyLockouts() {
+    std::lock_guard<std::mutex> lock(lockoutsMutex);
+    return lockouts;
+}
+
+size_t lockoutCount() {
+    std::lock_guard<std::mutex> lock(lockoutsMutex);
+    return lockouts.size();
+}
+
+bool addLockout(const LockoutEntry &entry) {
+    {
+        std::lock_guard<std::mutex> lock(lockoutsMutex);
+        lockouts.push_back(entry);
+    }
+    return saveLockouts();
+}
+
+bool deleteLockout(size_t index, uint32_t timestamp) {
+    {
+        std::lock_guard<std::mutex> lock(lockoutsMutex);
+        if (index >= lockouts.size() || lockouts[index].timestamp != timestamp) return false;
+        lockouts.erase(lockouts.begin() + index);
+    }
+    saveLockouts();
+    return true;
+}
+
+static double distanceMeters(double lat1, double lon1, double lat2, double lon2) {
+    const double R = 6371000.0;
+    const double toRad = M_PI / 180.0;
+    double dLat = (lat2 - lat1) * toRad;
+    double dLon = (lon2 - lon1) * toRad;
+    double a = sin(dLat / 2) * sin(dLat / 2) +
+               cos(lat1 * toRad) * cos(lat2 * toRad) * sin(dLon / 2) * sin(dLon / 2);
+    return 2 * R * atan2(sqrt(a), sqrt(1 - a));
+}
+
+bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqMhz,
+                 int radiusMeters, int toleranceMhz) {
+    // Quick box test before the exact distance: degrees of latitude and longitude the radius spans here.
+    const double latSpan = radiusMeters / 111320.0;
+    const double cosLat = cos(latitude * M_PI / 180.0);
+    const double lonSpan = cosLat > 0.01 ? latSpan / cosLat : 360.0;
+
+    std::lock_guard<std::mutex> lock(lockoutsMutex);
+    for (const LockoutEntry &lockout : lockouts) {
+        if (!lockout.active || lockout.band != band) continue;
+        if (band != BAND_LASER && abs(lockout.frequency - (int)freqMhz) > toleranceMhz) continue;
+        if (fabs(lockout.latitude - latitude) > latSpan || fabs(lockout.longitude - longitude) > lonSpan) continue;
+        if (distanceMeters(latitude, longitude, lockout.latitude, lockout.longitude) <= radiusMeters) return true;
+    }
+    return false;
+}
+
+// ---- Placing a new manual lockout at the strongest point ----
+
+struct LockoutTrack {
+    uint32_t timestamp;    // identifies the lockout, with band and frequency
+    uint8_t band;
+    int frequency;
+    uint8_t bestStrength;
+    LockoutFix firstBest;  // where the strongest reading started...
+    LockoutFix lastBest;   // ...and where it was last seen
+    uint32_t startedMs;
+    uint32_t lastSeenMs;
+};
+
+static std::vector<LockoutTrack> tracks;
+static std::mutex tracksMutex;  // tracks: added by the LVGL task, updated by the BLE task, finished by the loop
+
+static const uint32_t TRACK_LOST_MS = 10000;      // alert not seen this long: it has ended
+static const uint32_t TRACK_MAX_MS = 5 * 60000;   // never follow one alert longer than this
+
+void trackNewLockout(const LockoutEntry &entry) {
+    LockoutTrack track = {};
+    track.timestamp = entry.timestamp;
+    track.band = entry.band;
+    track.frequency = entry.frequency;
+    track.bestStrength = entry.strength;
+    track.firstBest = {entry.latitude, entry.longitude, entry.speed, entry.course};
+    track.lastBest = track.firstBest;
+    track.startedMs = track.lastSeenMs = millis();
+    std::lock_guard<std::mutex> lock(tracksMutex);
+    tracks.push_back(track);
+}
+
+void updateLockoutTracking(uint8_t band, uint16_t freqMhz, uint8_t strength, const LockoutFix *fix) {
+    const int toleranceMhz = autoLockoutSettings.freqTolerance;
+    std::lock_guard<std::mutex> lock(tracksMutex);
+    for (LockoutTrack &track : tracks) {
+        if (track.band != band) continue;
+        if (band != BAND_LASER && abs(track.frequency - (int)freqMhz) > toleranceMhz) continue;
+        track.lastSeenMs = millis();
+        if (!fix) continue;
+        if (strength > track.bestStrength) {
+            track.bestStrength = strength;
+            track.firstBest = *fix;
+            track.lastBest = *fix;
+        } else if (strength == track.bestStrength) {
+            track.lastBest = *fix;
+        }
+    }
+}
+
+void serviceLockoutTracking(bool alertsEnded) {
+    std::vector<LockoutTrack> finished;
+    {
+        std::lock_guard<std::mutex> lock(tracksMutex);
+        if (tracks.empty()) return;
+        const uint32_t now = millis();
+        for (auto it = tracks.begin(); it != tracks.end();) {
+            if (alertsEnded || now - it->lastSeenMs >= TRACK_LOST_MS || now - it->startedMs >= TRACK_MAX_MS) {
+                finished.push_back(*it);
+                it = tracks.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    if (finished.empty()) return;
+
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(lockoutsMutex);
+        for (const LockoutTrack &track : finished) {
+            // The middle of the strongest stretch: a strong source reads full strength over a
+            // distance, and the source sits about halfway along it.
+            const double latitude = (track.firstBest.latitude + track.lastBest.latitude) / 2;
+            const double longitude = (track.firstBest.longitude + track.lastBest.longitude) / 2;
+            const LockoutFix &endOfBest = track.lastBest;  // speed and course: from the end of that stretch
+            for (LockoutEntry &lockout : lockouts) {
+                if (lockout.timestamp != track.timestamp || lockout.band != track.band ||
+                    lockout.frequency != track.frequency) continue;
+                if (lockout.latitude == latitude && lockout.longitude == longitude &&
+                    lockout.strength == track.bestStrength) break;
+                Serial.printf("Lockouts: %s %d MHz moved %.0f m to the strongest point (%u bars)\n",
+                    lockoutBandName(lockout.band), lockout.frequency,
+                    distanceMeters(lockout.latitude, lockout.longitude, latitude, longitude), track.bestStrength);
+                lockout.latitude = latitude;
+                lockout.longitude = longitude;
+                lockout.strength = track.bestStrength;
+                lockout.speed = endOfBest.speed;
+                lockout.course = endOfBest.course;
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (changed) saveLockouts();
+}
+
+// ---- Backup and restore ----
+
+static const uint32_t LOCKOUT_RESTORE_MAX = 2000;  // records; far more than anyone collects
+
+size_t lockoutBackupMaxBytes() {
+    return sizeof(LockoutFileHeader) + LOCKOUT_RESTORE_MAX * sizeof(LockoutEntry);
+}
+
+std::vector<uint8_t> lockoutBackup() {
+    std::vector<LockoutEntry> snapshot = copyLockouts();
+    LockoutFileHeader header = {LOCKOUT_MAGIC, LOCKOUT_VERSION, sizeof(LockoutEntry), (uint32_t)snapshot.size()};
+    std::vector<uint8_t> image(sizeof(header) + snapshot.size() * sizeof(LockoutEntry));
+    memcpy(image.data(), &header, sizeof(header));
+    if (!snapshot.empty()) {
+        memcpy(image.data() + sizeof(header), snapshot.data(), snapshot.size() * sizeof(LockoutEntry));
+    }
+    return image;
+}
+
+bool restoreLockouts(const uint8_t *data, size_t length, String &error, size_t &count) {
+    count = 0;
+    LockoutFileHeader header;
+    if (length < sizeof(header)) {
+        error = "Not a lockout backup (too short)";
+        return false;
+    }
+    memcpy(&header, data, sizeof(header));
+    if (header.magic != LOCKOUT_MAGIC) {
+        error = "Not a lockout backup";
+        return false;
+    }
+    if (header.version != LOCKOUT_VERSION || header.recordSize != sizeof(LockoutEntry)) {
+        error = "This backup is from a different firmware version and cannot be read";
+        return false;
+    }
+    if (header.count > LOCKOUT_RESTORE_MAX || length != sizeof(header) + header.count * sizeof(LockoutEntry)) {
+        error = "The backup is damaged (its size does not match its contents)";
+        return false;
+    }
+
+    std::vector<LockoutEntry> restored(header.count);
+    if (header.count) memcpy(restored.data(), data + sizeof(header), header.count * sizeof(LockoutEntry));
+    for (size_t i = 0; i < restored.size(); i++) {
+        const LockoutEntry &e = restored[i];
+        if (!lockoutBandBit(e.band) || !(fabs(e.latitude) <= 90) || !(fabs(e.longitude) <= 180)) {
+            error = "The backup is damaged (lockout " + String(i + 1) + " is not valid)";
+            return false;
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(lockoutsMutex);
+        lockouts.swap(restored);
+    }
+    {
+        std::lock_guard<std::mutex> lock(tracksMutex);
+        tracks.clear();  // they point at lockouts that are gone
+    }
+    count = header.count;
+    if (!saveLockouts()) {
+        error = "Restored, but saving to flash failed; the lockouts are lost at the next restart";
+        return false;
+    }
+    Serial.printf("Lockouts: restored %u from a backup\n", (unsigned)count);
+    return true;
+}

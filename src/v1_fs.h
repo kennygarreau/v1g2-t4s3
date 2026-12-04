@@ -4,15 +4,20 @@
 #include <SPIFFS.h>
 #include "v1_config.h"
 
-#define DB_PATH "/lockouts.db"
-#define CACHE_SIZE 4
-#define SQLITE_PSRAM_BUFFER_SIZE (512 * 1024)
-
 std::vector<String> getLogFileList();
 void ensureLogDir();
 String getLogFilename(uint32_t timestamp);
 bool initStorage();
-void pruneOldLogFiles();
+// Alert logs are kept this many days; 0 keeps them until space runs low.
+constexpr int LOG_KEEP_DAYS_CHOICES[] = {0, 30, 90, 180, 365};
+constexpr int LOG_KEEP_DAYS_DEFAULT = 365;
+bool isLogKeepDays(int days);
+void loadLogSettings();          // once at boot
+int getLogKeepDays();
+bool setLogKeepDays(int days);   // false if days is not one of the choices
+// Delete log files older than the keep setting (today: days since 1970, 0 if unknown), and the
+// oldest ones if the file system is nearly full.
+void pruneOldLogFiles(uint32_t today);
 
 class SPIFFSFileManager {
 private:
@@ -23,15 +28,6 @@ public:
     bool init();
     File openFile(const char* filePath, const char* mode);
     void closeFile(File file);
-
-    bool openDatabase();
-    void closeDatabase();
-    void createTable();
-    void insertLockoutEntry(const LockoutEntry &entry);
-    void updateEntryType(uint32_t id, bool newType);
-    void readLockouts();
-    void flushToDB(const std::vector<LockoutEntry> &entries);
-    void testWrite();
 
     uint32_t getStorageTotal();
     uint32_t getStorageUsed();

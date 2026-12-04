@@ -1,0 +1,72 @@
+#ifndef LOCKOUTS_H
+#define LOCKOUTS_H
+
+#include <Arduino.h>
+#include <vector>
+#include "v1_config.h"
+
+// Bands a lockout may be saved for (lockoutSettings.bands)
+enum LockoutBandBit : uint8_t {
+    LOCKOUT_BAND_X     = 1 << 0,
+    LOCKOUT_BAND_K     = 1 << 1,
+    LOCKOUT_BAND_KA    = 1 << 2,
+    LOCKOUT_BAND_LASER = 1 << 3,
+};
+constexpr uint8_t LOCKOUT_BANDS_DEFAULT = LOCKOUT_BAND_X | LOCKOUT_BAND_K;
+constexpr uint8_t LOCKOUT_BANDS_ALL = LOCKOUT_BAND_X | LOCKOUT_BAND_K | LOCKOUT_BAND_KA | LOCKOUT_BAND_LASER;
+
+// A lockout matches an alert on the same band within lockoutSettings.freqTolerance MHz
+// (laser has no frequency). The choices offered on the Lockouts page:
+constexpr int LOCKOUT_FREQ_TOLERANCES[] = {5, 10, 15, 20};
+constexpr int LOCKOUT_FREQ_TOLERANCE_DEFAULT = 10;
+bool isLockoutFreqTolerance(int mhz);  // one of LOCKOUT_FREQ_TOLERANCES
+
+// The bit for a Band (v1_packet.h); 0 for bands that are never locked out (Ku, none).
+uint8_t lockoutBandBit(uint8_t band);
+const char *lockoutBandName(uint8_t band);
+
+// Load the saved lockouts from flash; call once at boot, after LittleFS is mounted.
+void loadLockouts();
+
+// A copy of the list, for the web pages.
+std::vector<LockoutEntry> copyLockouts();
+size_t lockoutCount();
+
+// Add a lockout and save the list. False if the save failed (the lockout is still kept until reboot).
+bool addLockout(const LockoutEntry &entry);
+
+// Delete the lockout at index, if it is still the one created at timestamp (the list may
+// have changed since the page was loaded). Saves the list. False if no such lockout.
+bool deleteLockout(size_t index, uint32_t timestamp);
+
+// Is there an active lockout for this band, within toleranceMhz of this frequency and within
+// radiusMeters of the position?
+bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqMhz,
+                 int radiusMeters, int toleranceMhz);
+
+// Backup and restore (Update page). A backup is the /lockouts.bin image: header and records.
+std::vector<uint8_t> lockoutBackup();
+// Largest backup a restore accepts.
+size_t lockoutBackupMaxBytes();
+// Replace every lockout with the ones in a backup image and save. On failure nothing changes
+// and error says why. count: how many lockouts were restored.
+bool restoreLockouts(const uint8_t *data, size_t length, String &error, size_t &count);
+
+// Placing a new manual lockout. A long-press saves the lockout where the car is; the alert is
+// then followed until it ends, and the lockout is moved to the middle of the stretch where the
+// alert was strongest, which is closer to the source.
+struct LockoutFix {
+    double latitude;
+    double longitude;
+    int speed;
+    int course;
+};
+// Start following a lockout just added with addLockout.
+void trackNewLockout(const LockoutEntry &entry);
+// Each alert table, with the current alerts (CurrentAlert, v1_packet.h); fix is null without GPS.
+void updateLockoutTracking(uint8_t band, uint16_t freqMhz, uint8_t strength, const LockoutFix *fix);
+// From the main loop: finish tracking that is done (alert gone for a while, alerts ended, or too
+// long) and save any lockout that moved. alertsEnded: no alerts on the V1 any more.
+void serviceLockoutTracking(bool alertsEnded);
+
+#endif

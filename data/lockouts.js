@@ -1,3 +1,11 @@
+// Heading in degrees and as a compass point, e.g. "14° N"; "N/A" when there is none.
+function formatCourse(degrees) {
+    if (degrees == null || degrees === '' || isNaN(Number(degrees))) return 'N/A';
+    const deg = Math.round(Number(degrees)) % 360;
+    const points = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    return `${deg}° ${points[Math.round(deg / 45) % 8]}`;
+}
+
 let lockoutData = [];
 
 document.addEventListener("DOMContentLoaded", function () {
@@ -6,9 +14,10 @@ document.addEventListener("DOMContentLoaded", function () {
     const filterX = document.getElementById("filter-x");
     const filterK = document.getElementById("filter-k");
     const filterKa = document.getElementById("filter-ka");
+    const filterLaser = document.getElementById("filter-laser");
   
     function filterTable() {
-      const rows = document.querySelectorAll('#lockoutTable tbody tr');
+      const rows = document.querySelectorAll('#lockoutTable tbody tr[data-lat]');
   
       rows.forEach(row => {
         const isAuto = row.classList.contains('auto');
@@ -16,9 +25,10 @@ document.addEventListener("DOMContentLoaded", function () {
         const kaBand = row.classList.contains('Ka');
         const kBand = row.classList.contains('K');
         const xBand = row.classList.contains('X');
+        const laserBand = row.classList.contains('Laser');
   
         const matchesType = (filterAuto.checked && isAuto) || (filterManual.checked && isManual);
-        const matchesBand = (filterK.checked && kBand) || (filterKa.checked && kaBand) || (filterX.checked && xBand);
+        const matchesBand = (filterK.checked && kBand) || (filterKa.checked && kaBand) || (filterX.checked && xBand) || (filterLaser.checked && laserBand);
   
         if (matchesType && matchesBand) {
           row.style.display = ''; // Show
@@ -33,6 +43,8 @@ document.addEventListener("DOMContentLoaded", function () {
     filterX.addEventListener('change', filterTable);
     filterK.addEventListener('change', filterTable);
     filterKa.addEventListener('change', filterTable);
+    filterLaser.addEventListener('change', filterTable);
+    window.applyLockoutFilters = filterTable;
   
     filterTable();
   });
@@ -46,12 +58,12 @@ document.addEventListener("DOMContentLoaded", function () {
             console.log("Fetched lockouts:", data);
             
             if (data.lockouts && Array.isArray(data.lockouts)) {
-                lockoutData = lockoutData = data.lockouts.map(entry => ({
+                lockoutData = data.lockouts.map(entry => ({
                     ...entry,
-                    band: getBandFromFrequency(entry.freq)
+                    band: entry.band || getBandFromFrequency(entry.freq)
                 }));
                 populateLockoutTable(lockoutData);
-                addRowClickHandlers();
+                if (window.applyLockoutFilters) window.applyLockoutFilters();
             } else {
                 console.error("Invalid JSON structure: 'lockouts' field missing or not an array");
             }
@@ -75,6 +87,17 @@ document.addEventListener("DOMContentLoaded", function () {
     function populateLockoutTable(lockoutData) {
         const tableBody = document.querySelector("#lockoutTable tbody");
         tableBody.innerHTML = "";
+
+        if (!lockoutData.length) {
+            const row = document.createElement("tr");
+            const cell = document.createElement("td");
+            cell.colSpan = document.querySelectorAll("#lockoutTable thead th").length;
+            cell.style.textAlign = "center";
+            cell.textContent = "No lockouts saved yet.";
+            row.appendChild(cell);
+            tableBody.appendChild(row);
+            return;
+        }
     
         lockoutData.forEach(entry => {
             const row = document.createElement("tr");
@@ -85,24 +108,57 @@ document.addEventListener("DOMContentLoaded", function () {
             row.classList.add(entry.band ? entry.band : "Unknown");
             
             row.innerHTML = `
-                <td>${new Date(entry.ts * 1000).toLocaleString()}</td>
+                <td>${formatDate(entry.ts)}</td>
                 <td>${entry.type ? "Manual" : "Auto"}</td>
-                <td>${entry.lat.toFixed(6)}</td>
-                <td>${entry.lon.toFixed(6)}</td>
-                <td>${entry.dir ? "Rear" : "Front"}</td>
+                <td>${entry.lat.toFixed(5)}, ${entry.lon.toFixed(5)}</td>
+                <td>${directionName(entry.dir)}</td>
                 <td>${entry.band}</td>
-                <td>${entry.freq || "N/A"}</td>
+                <td>${entry.band === "Laser" ? "-" : (entry.freq || "N/A")}</td>
                 <td>${entry.spd ? `${entry.spd} mph` : "N/A"}</td>
-                <td>${entry.str ? `${entry.str} dB` : "N/A"}</td>
+                <td>${entry.str ? `${entry.str} bars` : "N/A"}</td>
                 <td>${entry.cnt}</td>
-                <td>${entry.course ? `${entry.course}°` : "N/A"}</td>
+                <td>${formatCourse(entry.course)}</td>
                 <td>${entry.act ? "Active" : "Inactive"}</td>
+                <td><button class="btn btn-ghost lockout-delete" style="padding:3px 10px; font-size:12px;">Delete</button></td>
             `;
+            row.querySelector('.lockout-delete').addEventListener('click', (event) => {
+                event.stopPropagation(); // not a click on the row, which opens the map
+                deleteLockout(entry);
+            });
     
             tableBody.appendChild(row);
         });
     }
     
+    // Short date and time for the table, e.g. "12/4/26 9:36 AM"; the CSV keeps the full form.
+    function formatDate(ts) {
+        return new Date(ts * 1000).toLocaleString([], {
+            year: '2-digit', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit'
+        });
+    }
+
+    function directionName(dir) {
+        return { 1: "Front", 2: "Side", 3: "Rear" }[dir] || "N/A";
+    }
+
+    async function deleteLockout(entry) {
+        const what = entry.band === "Laser" ? "Laser" : `${entry.band} ${entry.freq} MHz`;
+        if (!confirm(`Delete the ${what} lockout from ${new Date(entry.ts * 1000).toLocaleString()}?`)) return;
+        try {
+            const response = await fetch('/lockouts/delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: entry.id, ts: entry.ts }),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) alert('Could not delete the lockout: ' + (result.error || `HTTP ${response.status}`));
+        } catch (error) {
+            alert('Could not delete the lockout');
+        }
+        fetchLockouts();
+    }
+
+    addRowClickHandlers();
     window.onload = fetchLockouts;
 
     function exportToCSV() {
@@ -112,21 +168,21 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     
         let csvContent = "data:text/csv;charset=utf-8,";
-        csvContent += "Timestamp,Latitude,Longitude,Type,Frequency,Direction,Speed,Strength,Counter,Course,Status\n"; // Header row
+        csvContent += "Timestamp,Latitude,Longitude,Type,Band,Frequency,Direction,Speed,Strength,Counter,Course,Status\n"; // Header row
     
         lockoutData.forEach(entry => {
             const row = [
-                entry.ts ? new Date(entry.ts * 1000).toLocaleString() : "N/A",
+                entry.ts ? `"${new Date(entry.ts * 1000).toLocaleString()}"` : "N/A",
                 entry.lat?.toFixed(6) || "N/A",
                 entry.lon?.toFixed(6) || "N/A",
                 entry.type ? "Manual" : "Auto",
                 entry.band || "N/A",
                 entry.freq || "N/A",
-                entry.dir ? "Rear" : "Front",
+                directionName(entry.dir),
                 entry.spd ? `${entry.spd} mph` : "N/A",
-                entry.str ? `${entry.str} dB` : "N/A",
+                entry.str ? `${entry.str} bars` : "N/A",
                 entry.cnt,
-                entry.course ? `${entry.course}°` : "N/A",
+                entry.course != null ? `${entry.course}°` : "N/A",
                 entry.act ? "Active" : "Inactive"
             ].join(",");
             
@@ -148,7 +204,7 @@ document.addEventListener("DOMContentLoaded", function () {
     
         tableBody.addEventListener('click', function(event) {
             const row = event.target.closest('tr');
-            if (!row || row.classList.contains('map-row')) return;
+            if (!row || !row.hasAttribute('data-lat') || row.classList.contains('map-row')) return;
     
             const lat = parseFloat(row.getAttribute('data-lat'));
             const lng = parseFloat(row.getAttribute('data-lng'));
@@ -157,13 +213,14 @@ document.addEventListener("DOMContentLoaded", function () {
     
             let mapRow = row.nextSibling;
     
+            // style.css hides .map-row unless it is also .expanded (shared with the Logs page).
             if (mapRow && mapRow.classList.contains("map-row")) {
-                mapRow.style.display = mapRow.style.display === "none" ? "table-row" : "none";
+                mapRow.classList.toggle("expanded");
                 return;
             }
     
             mapRow = document.createElement("tr");
-            mapRow.classList.add("map-row");
+            mapRow.classList.add("map-row", "expanded");
             const mapCell = document.createElement("td");
             mapCell.colSpan = row.cells.length; // Span across all columns
     
@@ -184,35 +241,105 @@ document.addEventListener("DOMContentLoaded", function () {
             }).addTo(map);
     
             L.marker([lat, lng]).addTo(map);
-    
-            const circle200 = L.circle([lat, lng], {
-                color: "red",
-                fillColor: "red",
-                fillOpacity: 0.2,
-                radius: 100
-            }).addTo(map);
-            circle200.bindTooltip("100m", { permanent: true, direction: "center" });
-    
-            const circle400 = L.circle([lat, lng], {
-                color: "orange",
-                fillColor: "orange",
+
+            // The area this lockout covers: the current Lockout Radius around the saved point.
+            const radius = window.lockoutRadius || 800;
+            const color = window.lockoutColor || '#9d4edd';
+            const area = L.circle([lat, lng], {
+                color: color,
+                fillColor: color,
                 fillOpacity: 0.15,
-                radius: 200
+                radius: radius
             }).addTo(map);
-    
-            const circle800 = L.circle([lat, lng], {
-                color: "yellow",
-                fillColor: "yellow",
-                fillOpacity: 0.1,
-                radius: 400
-            }).addTo(map);
+            area.bindTooltip(`${radius} m`, { permanent: true, direction: "center" });
     
             setTimeout(() => {
                 map.invalidateSize();
+                map.fitBounds(area.getBounds());  // once the map has its real size
             }, 100);
         });
     }
 
     document.getElementById("exportCSV").addEventListener("click", exportToCSV);
     
+});
+
+// ---- Lockout settings form ----
+// Form field id -> /lockout-settings and /updateLockoutSettings key
+const LOCKOUT_SETTING_FIELDS = {
+    enableLockouts:  { key: 'autoLockoutsEnabled', type: 'bool' },
+    setLockoutColor: { key: 'setLockoutColor',     type: 'bool' },
+    minBarThreshold: { key: 'lockoutThreshold',    type: 'int' },
+    learningTime:    { key: 'lockoutLearnTime',    type: 'int' },
+    inactiveTime:    { key: 'inactiveTime',        type: 'int' },
+    requiredAlerts:  { key: 'requiredAlertCount',  type: 'int' },
+    radius:          { key: 'lockoutRadius',       type: 'int' },
+    freqTolerance:   { key: 'lockoutFreqTolerance', type: 'int' },
+};
+
+document.addEventListener('DOMContentLoaded', () => {
+    const form = document.getElementById('settingsForm');
+    if (!form) return;
+
+    const bandBoxes = [...document.querySelectorAll('#lockoutBands input[type="checkbox"]')];
+    const colorInput = document.getElementById('lockoutColor');
+
+    async function loadLockoutSettings() {
+        try {
+            const response = await fetch('/lockout-settings');
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const settings = await response.json();
+            if (settings.lockoutBands !== undefined) {
+                bandBoxes.forEach(box => { box.checked = (settings.lockoutBands & Number(box.dataset.bit)) !== 0; });
+            }
+            if (colorInput && settings.lockoutColor !== undefined) {
+                colorInput.value = '#' + Number(settings.lockoutColor).toString(16).padStart(6, '0');
+                window.lockoutColor = colorInput.value;
+            }
+            if (settings.lockoutRadius !== undefined) window.lockoutRadius = Number(settings.lockoutRadius);
+            for (const [id, { key }] of Object.entries(LOCKOUT_SETTING_FIELDS)) {
+                const select = document.getElementById(id);
+                if (!select || settings[key] === undefined) continue;
+                const value = String(settings[key]);
+                // A stored value the menu doesn't list (set some other way) is still shown.
+                if (![...select.options].some(o => o.value === value)) {
+                    select.add(new Option(`${value} (current)`, value));
+                }
+                select.value = value;
+            }
+        } catch (error) {
+            console.error('Failed to load lockout settings:', error);
+        }
+    }
+
+    form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const body = {};
+        for (const [id, { key, type }] of Object.entries(LOCKOUT_SETTING_FIELDS)) {
+            const select = document.getElementById(id);
+            if (!select) continue;
+            body[key] = type === 'bool' ? select.value === 'true' : parseInt(select.value, 10);
+        }
+        body.lockoutBands = bandBoxes.reduce((bits, box) => box.checked ? bits | Number(box.dataset.bit) : bits, 0);
+        if (colorInput) body.lockoutColor = colorInput.value;
+        try {
+            const response = await fetch('/updateLockoutSettings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                alert('Error saving lockout settings: ' + (result.error || `HTTP ${response.status}`));
+                return;
+            }
+            alert('Lockout settings saved');
+            loadLockoutSettings();
+        } catch (error) {
+            console.error('Error:', error);
+            alert('Error saving lockout settings');
+        }
+    });
+
+    loadLockoutSettings();
 });

@@ -25,7 +25,9 @@ void slider_brightness_event_handler(lv_event_t * e);
 void unitOfSpeed_handler(lv_event_t * e);
 void speedThreshold_handler(lv_event_t * e);
 void show_popup(const char * message);
-void update_alert_display(bool muted);
+// How the current alert is drawn: normal, gray (muted, "mute to gray" on) or in the lockout color.
+enum { ALERT_COLOR_NORMAL, ALERT_COLOR_GRAY, ALERT_COLOR_LOCKOUT };
+void update_alert_display(int color_state);
 uint32_t get_bar_color(int i);
 static void hide_after_animation_cb(lv_anim_t * a);
 void fade_out_and_hide(lv_obj_t * obj, uint32_t delay);

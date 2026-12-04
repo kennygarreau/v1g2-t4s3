@@ -8,6 +8,7 @@
 #include "math.h"
 #include "time.h"
 #include "ble.h"
+#include "lockouts.h"
 #include <atomic>
 
 std::string v1LogicMode = "";
@@ -40,6 +41,10 @@ void processMuteFeedback() {
     }
 }
 
+bool detectorReportsMuted() {
+    return detectorReportedMuted.load();
+}
+
 // Ask the V1 to unmute; processMuteFeedback() reports the result once the V1 confirms it.
 static void requestConfirmedUnmute() {
     if (!detectorReportedMuted.load() || !bt_connected || !clientWriteCharacteristic || settings.displayTest) return;
@@ -50,33 +55,6 @@ static void requestConfirmedUnmute() {
     }
 }
 
-//int locationCount = 0;
-/*
-void checkProximityForMute(double currentLat, double currentLon) {
-    if (locationCount == 0) return;
-
-    for (int i = 0; i < locationCount; i++) {
-        double latDiff = fabs(currentLat - savedLockoutLocations[i].latitude);
-        double lonDiff = fabs(currentLon - savedLockoutLocations[i].longitude);
-
-        // Quick bounding box check
-        if (latDiff > LAT_OFFSET || lonDiff > LON_OFFSET) continue;
-
-        // Precise Haversine distance check
-        double distance = haversineDistance(
-            savedLockoutLocations[i].latitude, savedLockoutLocations[i].longitude, currentLat, currentLon
-        );
-
-        if (distance <= MUTING_RADIUS_KM) {
-            Serial.println("Auto-mute activated!");
-            if (bt_connected && clientWriteCharacteristic) {
-                clientWriteCharacteristic->writeValue((uint8_t*)Packet::reqMuteOn(), 7, false);
-            }
-            return;
-        }
-    }
-}
-*/
 
 extern "C" const char *getVersion() {
     return FIRMWARE_VERSION;
@@ -256,6 +234,63 @@ extern "C" bool get_var_usev1cle() {
     return settings.useV1LE;
 }
 
+// Long-press on an alert (muted or not): save a lockout here for each current alert on a band that may
+// be locked out (Lockout Settings). Alerts already locked out here are skipped.
+static void lockOutCurrentAlerts() {
+    if (!gpsAvailable) {
+        show_popup("No GPS Fix");
+        return;
+    }
+    if (!xSemaphoreTake(gpsDataMutex, pdMS_TO_TICKS(50))) return;
+    const double latitude = gpsData.latitude;
+    const double longitude = gpsData.longitude;
+    const uint32_t now = gpsData.rawTime;
+    const int speed = gpsData.speed;
+    const int course = static_cast<int>(lroundf(gpsData.course)) % 360;
+    xSemaphoreGive(gpsDataMutex);
+
+    int saved = 0, alreadyLocked = 0, notLockable = 0;
+    for (const CurrentAlert &alert : copyCurrentAlerts()) {
+        if (!(lockoutBandBit(alert.band) & autoLockoutSettings.bands)) {
+            notLockable++;
+            continue;
+        }
+        if (isLockedOut(latitude, longitude, alert.band, alert.freqMhz,
+                        autoLockoutSettings.radius, autoLockoutSettings.freqTolerance)) {
+            alreadyLocked++;  // also catches the same alert listed twice
+            continue;
+        }
+        LockoutEntry entry = {};
+        entry.latitude = latitude;
+        entry.longitude = longitude;
+        entry.timestamp = now;
+        entry.lastSeen = now;
+        entry.speed = speed;
+        entry.course = course;
+        entry.strength = alert.strength;
+        entry.direction = alert.dir;
+        entry.frequency = alert.freqMhz;
+        entry.counter = 1;
+        entry.active = true;
+        entry.entryType = true;  // manual
+        entry.band = alert.band;
+        addLockout(entry);
+        trackNewLockout(entry);  // moved to where the alert is strongest once it ends
+        saved++;
+        Serial.printf("Lockout saved: %s %u MHz at %.6f, %.6f\n",
+            lockoutBandName(alert.band), alert.freqMhz, latitude, longitude);
+    }
+
+    if (saved > 1) {
+        char text[24];
+        snprintf(text, sizeof(text), "%d Lockouts Saved", saved);
+        show_popup(text);
+    }
+    else if (saved == 1) show_popup("Lockout Saved");
+    else if (alreadyLocked) show_popup("Already Locked Out");
+    else if (notLockable) show_popup("Band Not Lockable");
+}
+
 extern "C" void main_press_handler(lv_event_t * e) {
 
     static bool long_press_detected = false;
@@ -271,8 +306,10 @@ extern "C" void main_press_handler(lv_event_t * e) {
         LV_LOG_INFO("long press detected");
         long_press_detected = true;
         Serial.println("long press detected");
+        // Long-press on an alert always means "lock it out", muted or not: the V1 mutes alerts on
+        // its own, so a mute-dependent meaning made the result depend on timing. Tap unmutes.
         if (alertPresent) {
-            requestConfirmedUnmute();
+            lockOutCurrentAlerts();
             return;
         }
         uint8_t newMode;
@@ -297,22 +334,6 @@ extern "C" void main_press_handler(lv_event_t * e) {
             needsMode = true;
           }
 
-        /* // TODO: figure out what to do here
-        if (bt_connected && gpsAvailable && alertPresent) {
-            LockoutEntry thisLockout;
-            if (xSemaphoreTake(gpsDataMutex, portMAX_DELAY)) {
-                thisLockout.timestamp = gpsData.rawTime;
-                thisLockout.latitude = gpsData.latitude;
-                thisLockout.longitude = gpsData.longitude;
-                thisLockout.entryType = "manual";
-
-                xSemaphoreGive(gpsDataMutex);
-            }
-
-            Serial.printf("%u: Locking out lat: %f, lon: %f\n", thisLockout.timestamp, thisLockout.latitude, thisLockout.longitude);
-            show_popup("Lockout Stored");
-        }
-        */
     }
     // SHORT_CLICKED rather than CLICKED: LVGL sends CLICKED after a long press too, once
     // RELEASED has already cleared long_press_detected, which would re-mute right after a
@@ -491,11 +512,14 @@ extern "C" uint8_t get_var_alertCount() {
     return alertCount;
 }
 
+static std::atomic<uint8_t> rowLockMask{0};
+
 void set_var_frequencies(const std::vector<AlertTableData>& alertDataList) {
     static char alert_frequencies[MAX_ALERTS][16];
     static char alert_directions[MAX_ALERTS][16];
 
     int index = 0;
+    uint8_t lockMask = 0;
     for (const auto& alertData : alertDataList) {
         constexpr int MAX_FREQ_COUNT = 4;
         //Serial.printf("Alert #%d - alertCount: %d, freqCount: %d\n", index + 1, alertData.alertCount, alertData.freqCount);
@@ -507,6 +531,7 @@ void set_var_frequencies(const std::vector<AlertTableData>& alertDataList) {
             strncpy(alert_directions[index], alertData.direction[i], sizeof(alert_directions[index]) - 1);
             alert_directions[index][sizeof(alert_directions[index]) - 1] = '\0';
             direction_ptrs[index] = alert_directions[index];
+            if (alertData.lockedOut[i]) lockMask |= 1 << index;
 
             //Serial.printf(" -> Freq[%d]: %s, Dir[%d]: %s\n", i, alert_frequencies[index], i, alert_directions[index]);
 
@@ -518,6 +543,19 @@ void set_var_frequencies(const std::vector<AlertTableData>& alertDataList) {
         frequency_ptrs[index] = nullptr;
         direction_ptrs[index] = nullptr;
     }
+    rowLockMask = autoLockoutSettings.setLockoutColor ? lockMask : 0;
+}
+
+extern "C" uint8_t get_var_rowLockMask() {
+    return rowLockMask.load();
+}
+
+extern "C" bool get_var_lockoutDisplay() {
+    return lockoutDisplayActive();
+}
+
+extern "C" uint32_t get_var_lockoutColor() {
+    return autoLockoutSettings.lockoutColor & 0xFFFFFF;
 }
 
 extern "C" const char** get_var_frequencies() {

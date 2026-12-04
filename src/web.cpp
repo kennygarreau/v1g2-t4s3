@@ -14,6 +14,7 @@
 #include "LittleFS.h"
 #include "esp_task_wdt.h"
 #include "gps.h"
+#include "lockouts.h"
 
 constexpr size_t FLUSH_THRESHOLD = 100; // Flush at 100 entries in memory
 
@@ -34,37 +35,6 @@ const char *lockoutFieldNames[] = {
 
 const char* logFieldNames[] = {
     "ts", "lat", "long", "speed", "course", "str", "dir", "freq"
-};
-
-LockoutEntry savedLockoutLocations[] = {
-    {
-        .latitude = 37.7749,
-        .longitude = -122.4194,
-        .timestamp = 1710700000,
-        .lastSeen = 1710705000,
-        .speed = 45,
-        .course = 270,
-        .strength = 75,
-        .direction = false, // Front
-        .frequency = 24125,
-        .counter = 3,
-        .active = true,
-        .entryType = false // Auto
-    },
-    {
-        .latitude = 34.0522,
-        .longitude = -118.2437,
-        .timestamp = 1710600000,
-        .lastSeen = 1710650000,
-        .speed = 60,
-        .course = 90,
-        .strength = 80,
-        .direction = true, // Rear
-        .frequency = 24150,
-        .counter = 5,
-        .active = false,
-        .entryType = true // Manual
-    }
 };
 
 // Sent in place of stored passwords; a password that comes back as this is left unchanged.
@@ -127,23 +97,41 @@ void getDeviceStats() {
     stats.heapFrag = (stats.freeHeap > 0) ? (100 - (largestBlock * 100 / stats.freeHeap)) : 0;
 }
 
-bool flushLogsToDisk(JsonDocument& doc) {
-    if (logHistory.empty()) return true;
-    
+bool flushLogsToDisk(JsonDocument& doc, size_t *flushedCount = nullptr) {
+    // One flush at a time: the 2-minute timer and the Logs page button append to the same file.
+    static std::mutex flushMutex;
+    std::lock_guard<std::mutex> flushLock(flushMutex);
+    if (flushedCount) *flushedCount = 0;
+
+    // Take the entries out under the lock and write them without it, so a slow flash
+    // write never holds up alert handling. Anything not written goes back in front.
+    std::vector<LogEntry> pending;
+    {
+        std::lock_guard<std::mutex> lock(logHistoryMutex);
+        pending.swap(logHistory);
+    }
+    if (pending.empty()) return true;
+
+    size_t written = 0;
+    auto restoreUnwritten = [&]() {
+        std::lock_guard<std::mutex> lock(logHistoryMutex);
+        logHistory.insert(logHistory.begin(), pending.begin() + written, pending.end());
+    };
+
     ensureLogDir();
-    String filename = getLogFilename(logHistory[0].timestamp);
+    String filename = getLogFilename(pending[0].timestamp);
     if (!filename.startsWith("/")) filename = "/" + filename;
 
     File file = LittleFS.open(filename, "a");
     if (!file) {
         Serial.println("Failed to open log file");
+        restoreUnwritten();
         return false;
     }
     
-    size_t written = 0;
-    for (size_t i = 0; i < logHistory.size(); i++) {
+    for (size_t i = 0; i < pending.size(); i++) {
         doc.clear(); // Clear memory without reallocating
-        const LogEntry& entry = logHistory[i];
+        const LogEntry& entry = pending[i];
         
         doc["ts"]   = entry.timestamp;
         doc["lat"]  = entry.latitude;
@@ -157,6 +145,7 @@ bool flushLogsToDisk(JsonDocument& doc) {
         if (serializeJson(doc, file) == 0) {
             Serial.println("Disk write error!");
             file.close();
+            restoreUnwritten();
             return false;
         }
         file.println();
@@ -166,10 +155,10 @@ bool flushLogsToDisk(JsonDocument& doc) {
     }
     
     file.close();
-    logHistory.clear();
-    pruneOldLogFiles();
+    pruneOldLogFiles(pending.back().timestamp / 86400);  // the newest entry's day is "today"
     
     Serial.printf("Flushed %d entries to %s\n", written, filename.c_str());
+    if (flushedCount) *flushedCount = written;
     return true;
 }
 
@@ -314,7 +303,7 @@ static bool isSafeLogName(const String &name) {
 // ---- Single-file upload (/uploadFile) ----
 // Lets a web UI file be replaced without reflashing the whole filesystem image,
 // which would erase saved logs and lockouts. Only web asset types are accepted,
-// so data files such as lockouts.db and /logs cannot be overwritten.
+// so data files such as the /logs files cannot be overwritten.
 static File uploadFile;
 static String uploadTarget, uploadTemp, uploadError;
 static int uploadStatus = 200;
@@ -409,6 +398,55 @@ static void handleUploadChunk(AsyncWebServerRequest *request, const String &file
     }
 }
 
+// ---- Lockout restore (/api/lockouts-restore) ----
+// The backup is small, so it is collected in memory, checked, and only then replaces the list.
+static std::vector<uint8_t> restoreData;
+static String restoreError;
+static AsyncWebServerRequest *restoreOwner = nullptr;  // one restore at a time
+
+static void handleRestoreChunk(AsyncWebServerRequest *request, const String &filename, size_t index,
+                               uint8_t *data, size_t len, bool final) {
+    if (!index) {
+        if (restoreOwner) return;  // the request handler answers 409
+        restoreOwner = request;
+        restoreData.clear();
+        restoreError = "";
+        request->onDisconnect([request]() {
+            if (restoreOwner == request) {
+                restoreOwner = nullptr;
+                restoreData.clear();
+                restoreData.shrink_to_fit();
+            }
+        });
+    }
+    if (restoreOwner != request || !restoreError.isEmpty()) return;
+    if (restoreData.size() + len > lockoutBackupMaxBytes()) {
+        restoreError = "The file is too large to be a lockout backup";
+        restoreData.clear();
+        return;
+    }
+    restoreData.insert(restoreData.end(), data, data + len);
+}
+
+static void handleRestoreRequest(AsyncWebServerRequest *request) {
+    if (restoreOwner == nullptr) {
+        request->send(400, "text/plain", "No file received");
+        return;
+    }
+    if (restoreOwner != request) {
+        request->send(409, "text/plain", "Another restore is in progress");
+        return;
+    }
+    size_t count = 0;
+    String error = restoreError;
+    bool ok = error.isEmpty() && restoreLockouts(restoreData.data(), restoreData.size(), error, count);
+    restoreData.clear();
+    restoreData.shrink_to_fit();
+    restoreOwner = nullptr;
+    if (ok) request->send(200, "text/plain", "Restored " + String(count) + (count == 1 ? " lockout" : " lockouts"));
+    else request->send(400, "text/plain", "Restore failed: " + error);
+}
+
 static void handleUploadRequest(AsyncWebServerRequest *request) {
     if (uploadOwner == nullptr) {
         request->send(400, "text/plain", "No file received");
@@ -477,19 +515,47 @@ void setupLogRoutes() {
         request->send(200, "application/json", response);
     });
 
-    /*
+    // Logs page "Flush" button: save the in-memory buffer now instead of at the next 2-minute flush.
     server.on("/api/flush", HTTP_POST, [](AsyncWebServerRequest *request) {
-        bool success = flushLogsToDisk();
+        JsonDocument entryDoc;
+        size_t flushed = 0;
+        bool success = flushLogsToDisk(entryDoc, &flushed);
 
         JsonDocument doc;
         doc["success"] = success;
-        doc["message"] = success ? "logs flushed successfully" : "Flush failed";
+        doc["flushed"] = flushed;
+        doc["message"] = !success ? "Flush failed; the entries are still in the buffer"
+                       : flushed ? "Saved " + String(flushed) + " entries to the log file"
+                       : String("Nothing to save: the buffer is empty");
 
         String response;
         serializeJson(doc, response);
         request->send(success ? 200 : 500, "application/json", response);
     });
-    */
+
+    // How long logs are kept (Logs page). Not under /api/logs/: that GET route takes any name.
+    server.on("/api/log-settings", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->send(200, "application/json", "{\"keepDays\":" + String(getLogKeepDays()) + "}");
+    });
+    auto *logSettingsHandler = new AsyncCallbackJsonWebHandler("/api/log-settings",
+        [](AsyncWebServerRequest *request, JsonVariant &json) {
+            JsonObject doc = json.as<JsonObject>();
+            if (doc.isNull() || !doc["keepDays"].is<int>() || !setLogKeepDays(doc["keepDays"].as<int>())) {
+                request->send(400, "application/json", "{\"error\": \"keepDays must be 0, 30, 90, 180 or 365\"}");
+                return;
+            }
+            // Apply it now rather than at the next save, if the GPS knows the date.
+            uint32_t today = 0;
+            if (gpsAvailable && xSemaphoreTake(gpsDataMutex, pdMS_TO_TICKS(50))) {
+                today = gpsData.rawTime / 86400;
+                xSemaphoreGive(gpsDataMutex);
+            }
+            pruneOldLogFiles(today);
+            request->send(200, "application/json", "{\"message\": \"Saved\"}");
+    });
+    logSettingsHandler->setMethod(HTTP_POST);
+    logSettingsHandler->setMaxContentLength(128);
+    server.addHandler(logSettingsHandler);
 
     server.on("/api/logs/*", HTTP_DELETE, [](AsyncWebServerRequest *request) {
         String path = request->url().substring(10);
@@ -507,8 +573,12 @@ void setupLogRoutes() {
     });
 
     server.on("/api/buffer/clear", HTTP_POST, [](AsyncWebServerRequest *request) {
-        size_t clearedCount = logHistory.size();
-        logHistory.clear();
+        size_t clearedCount;
+        {
+            std::lock_guard<std::mutex> lock(logHistoryMutex);
+            clearedCount = logHistory.size();
+            logHistory.clear();
+        }
         
         JsonDocument doc;
         doc["success"] = true;
@@ -525,8 +595,13 @@ void setupLogRoutes() {
         JsonVariant root = response->getRoot();
         
         JsonArray arr = root["entries"].to<JsonArray>();
-        
-        for (const auto& entry : logHistory) {
+        std::vector<LogEntry> entries;
+        {
+            std::lock_guard<std::mutex> lock(logHistoryMutex);
+            entries = logHistory;
+        }
+
+        for (const auto& entry : entries) {
             JsonObject obj = arr.add<JsonObject>();
             obj["ts"] = entry.timestamp;
             obj["lat"] = entry.latitude;
@@ -538,8 +613,8 @@ void setupLogRoutes() {
             obj["freq"] = entry.frequency;
         }
         
-        root["count"] = logHistory.size();
-        root["capacity"] = logHistory.size();
+        root["count"] = entries.size();
+        root["capacity"] = entries.size();
         
         response->setLength();
         request->send(response);
@@ -579,7 +654,10 @@ void handleStatusRequest(AsyncWebServerRequest *request) {
         jsonDoc["totalHeap"] = stats.totalHeap / 1024;
         jsonDoc["freeHeapInKB"] = stats.freeHeap / 1024;
         jsonDoc["heapFrag"] = stats.heapFrag;
-        jsonDoc["psram_entries"] = logHistory.size();
+        {
+            std::lock_guard<std::mutex> lock(logHistoryMutex);
+            jsonDoc["psram_entries"] = logHistory.size();
+        }
         jsonDoc["psram_total_kb"] = stats.totalPsram / 1024;
         jsonDoc["psram_free_kb"] = stats.freePsram / 1024;
         jsonDoc["fs_total_kb"] = stats.totalStorageKB;
@@ -633,6 +711,14 @@ void setupWebServer()
     serveCachedStaticFile(server, "/js/chart.js", "application/javascript");
     serveCachedStaticFile(server, "/js/moment.js", "application/javascript");
     serveCachedStaticFile(server, "/js/chartjs-adapter-moment.js", "application/javascript");
+    // Leaflet 1.9.4, served locally so the map pages load without internet (map tiles still need it)
+    serveCachedStaticFile(server, "/js/leaflet/leaflet.js", "application/javascript");
+    serveCachedStaticFile(server, "/js/leaflet/leaflet.css", "text/css");
+    serveCachedStaticFile(server, "/js/leaflet/images/marker-icon.png", "image/png");
+    serveCachedStaticFile(server, "/js/leaflet/images/marker-icon-2x.png", "image/png");
+    serveCachedStaticFile(server, "/js/leaflet/images/marker-shadow.png", "image/png");
+    serveCachedStaticFile(server, "/js/leaflet/images/layers.png", "image/png");
+    serveCachedStaticFile(server, "/js/leaflet/images/layers-2x.png", "image/png");
     serveStaticFile(server, "/index2.html", "text/html");
     serveStaticFile(server, "/index.html", "text/html");
     serveStaticFile(server, "/update.html", "text/html");
@@ -648,8 +734,13 @@ void setupWebServer()
     server.on("/logs", HTTP_GET, [](AsyncWebServerRequest *request) {
         JsonDocument jsonDoc;
         JsonArray logArray = jsonDoc.createNestedArray("logs");
-    
-        for (const auto &logItem : logHistory) {
+        std::vector<LogEntry> entries;
+        {
+            std::lock_guard<std::mutex> lock(logHistoryMutex);
+            entries = logHistory;
+        }
+
+        for (const auto &logItem : entries) {
             JsonObject sectionObj = logArray.createNestedObject();
     
             for (int i = 0; i < LOG_FIELD_COUNT; i++) {
@@ -674,9 +765,13 @@ void setupWebServer()
     server.on("/lockouts", HTTP_GET, [](AsyncWebServerRequest *request) {
         JsonDocument jsonDoc;
         JsonArray lockoutArray = jsonDoc.createNestedArray("lockouts");
+        const std::vector<LockoutEntry> lockouts = copyLockouts();
     
-        for (const auto &lockout : savedLockoutLocations) {
+        for (size_t index = 0; index < lockouts.size(); index++) {
+            const LockoutEntry &lockout = lockouts[index];
             JsonObject sectionObj = lockoutArray.createNestedObject();
+            sectionObj["id"] = index;  // with "ts", identifies the lockout to /lockouts/delete
+            sectionObj["band"] = lockoutBandName(lockout.band);
     
             for (int i = 0; i < LOCKOUT_FIELD_COUNT; i++) {
                 switch (i) {
@@ -836,6 +931,8 @@ void setupWebServer()
         jsonDoc["setLockoutColor"] = autoLockoutSettings.setLockoutColor;
         jsonDoc["requiredAlertCount"] = autoLockoutSettings.requiredAlerts;
         jsonDoc["inactiveTime"] = autoLockoutSettings.inactiveTime;
+        jsonDoc["lockoutBands"] = autoLockoutSettings.bands;
+        jsonDoc["lockoutFreqTolerance"] = autoLockoutSettings.freqTolerance;
 
         String jsonResponse;
         serializeJson(jsonDoc, jsonResponse);
@@ -1030,43 +1127,119 @@ void setupWebServer()
             preferences.begin("lockoutSettings", false);
 
             Serial.println("Lockout settings updated:");
+            // Keys must match loadLockoutSettings(). Out-of-range values are rejected
+            // rather than stored, so a bad request cannot leave lockouts misconfigured.
+            String rejected;
+            auto intInRange = [&](const char *field, int lo, int hi, int &out) {
+                if (!doc.containsKey(field)) return false;
+                int v = doc[field].as<int>();
+                if (!doc[field].is<int>() || v < lo || v > hi) {
+                    rejected += rejected.isEmpty() ? field : String(", ") + field;
+                    return false;
+                }
+                out = v;
+                Serial.printf("%s: %d\n", field, v);
+                return true;
+            };
+
             if (doc.containsKey("autoLockoutsEnabled")) {
                 autoLockoutSettings.enable = doc["autoLockoutsEnabled"].as<bool>();
                 Serial.println("autoLockoutsEnabled: " + String(autoLockoutSettings.enable));
-                preferences.putBool("enabled", autoLockoutSettings.enable);
+                preferences.putBool("enable", autoLockoutSettings.enable);
             }
             if (doc.containsKey("setLockoutColor")) {
                 autoLockoutSettings.setLockoutColor = doc["setLockoutColor"].as<bool>();
                 Serial.println("setLockoutColor: " + String(autoLockoutSettings.setLockoutColor));
                 preferences.putBool("setLockoutColor", autoLockoutSettings.setLockoutColor);
             }
-            if (doc.containsKey("requiredAlertCount")) {
-                autoLockoutSettings.requiredAlerts = doc["requiredAlertCount"].as<int>();
-                Serial.println("requiredAlertCount: " + String(autoLockoutSettings.requiredAlerts));
+            if (intInRange("requiredAlertCount", 2, 10, autoLockoutSettings.requiredAlerts))
                 preferences.putInt("requiredAlerts", autoLockoutSettings.requiredAlerts);
-            }
-            if (doc.containsKey("lockoutLearnTime")) {
-                autoLockoutSettings.learningTime = doc["lockoutLearnTime"].as<int>();
-                Serial.println("lockoutLearnTime: " + String(autoLockoutSettings.learningTime));
+            if (intInRange("lockoutLearnTime", 1, 168, autoLockoutSettings.learningTime))   // hours
                 preferences.putInt("learningTime", autoLockoutSettings.learningTime);
-            }
-            if (doc.containsKey("lockoutThreshold")) {
-                autoLockoutSettings.minThreshold = doc["lockoutThreshold"].as<int>();
-                Serial.println("lockoutThreshold: " + String(autoLockoutSettings.minThreshold));
+            if (intInRange("lockoutThreshold", 1, 8, autoLockoutSettings.minThreshold))     // signal bars
                 preferences.putInt("minThreshold", autoLockoutSettings.minThreshold);
+            if (intInRange("lockoutRadius", 100, 2000, autoLockoutSettings.radius))         // metres
+                preferences.putInt("lockoutRadius", autoLockoutSettings.radius);
+            if (intInRange("inactiveTime", 1, 12, autoLockoutSettings.inactiveTime))        // months
+                preferences.putInt("inactiveTime", autoLockoutSettings.inactiveTime);
+            if (doc.containsKey("lockoutFreqTolerance")) {
+                int mhz = doc["lockoutFreqTolerance"] | -1;
+                if (isLockoutFreqTolerance(mhz)) {
+                    autoLockoutSettings.freqTolerance = mhz;
+                    preferences.putInt("freqTolerance", mhz);
+                } else {
+                    rejected += rejected.isEmpty() ? "lockoutFreqTolerance" : ", lockoutFreqTolerance";
+                }
+            }
+            if (doc.containsKey("lockoutBands")) {
+                int bands = doc["lockoutBands"] | -1;
+                if (bands >= 0 && bands <= LOCKOUT_BANDS_ALL) {
+                    autoLockoutSettings.bands = bands;
+                    preferences.putUChar("lockoutBands", autoLockoutSettings.bands);
+                } else {
+                    rejected += rejected.isEmpty() ? "lockoutBands" : ", lockoutBands";
+                }
             }
             if (doc.containsKey("lockoutColor")) {
-                autoLockoutSettings.lockoutColor = hexToUint32(doc["lockoutColor"].as<String>());
-                Serial.println("lockoutColor: " + String(autoLockoutSettings.lockoutColor));
-                preferences.putUInt("lockoutColor", autoLockoutSettings.lockoutColor);
+                // "#rrggbb" only: hexToUint32 turns anything else into black.
+                String color = doc["lockoutColor"].as<String>();
+                bool valid = color.length() == 7 && color[0] == '#';
+                for (int i = 1; valid && i < 7; i++) valid = isxdigit((unsigned char)color[i]);
+                if (valid) {
+                    autoLockoutSettings.lockoutColor = hexToUint32(color);
+                    preferences.putUInt("lockoutColor", autoLockoutSettings.lockoutColor);
+                } else {
+                    rejected += rejected.isEmpty() ? "lockoutColor" : ", lockoutColor";
+                }
             }
             preferences.end();
+
+            if (!rejected.isEmpty()) {
+                request->send(400, "application/json", "{\"error\": \"Out of range: " + rejected + "\"}");
+                return;
+            }
 
             request->send(200, "application/json", "{\"message\": \"Lockout settings updated successfully!\"}");
     });
     lockoutSettingsHandler->setMethod(HTTP_POST);
     lockoutSettingsHandler->setMaxContentLength(2048);
     server.addHandler(lockoutSettingsHandler);
+
+    auto *lockoutDeleteHandler = new AsyncCallbackJsonWebHandler("/lockouts/delete",
+        [](AsyncWebServerRequest *request, JsonVariant &json) {
+            JsonObject doc = json.as<JsonObject>();
+            if (doc.isNull() || !doc["id"].is<unsigned int>() || !doc["ts"].is<unsigned long>()) {
+                request->send(400, "application/json", "{\"error\": \"Expected {id, ts}\"}");
+                return;
+            }
+            if (!deleteLockout(doc["id"].as<unsigned int>(), doc["ts"].as<uint32_t>())) {
+                request->send(404, "application/json", "{\"error\": \"Lockout not found; reload the page\"}");
+                return;
+            }
+            request->send(200, "application/json", "{\"message\": \"Lockout deleted\"}");
+    });
+    lockoutDeleteHandler->setMethod(HTTP_POST);
+    lockoutDeleteHandler->setMaxContentLength(256);
+    server.addHandler(lockoutDeleteHandler);
+
+    // Update page: back up and restore the lockout list. Not under /lockouts/: the GET route
+    // for /lockouts also answers /lockouts/<anything>.
+    server.on("/api/lockouts-backup", HTTP_GET, [](AsyncWebServerRequest *request) {
+        // A byte-buffer response would read the buffer after this handler returns, so the
+        // filler below owns its copy until the last byte is sent.
+        auto image = std::make_shared<std::vector<uint8_t>>(lockoutBackup());
+        AsyncWebServerResponse *response = request->beginResponse("application/octet-stream", image->size(),
+            [image](uint8_t *buffer, size_t maxLen, size_t index) -> size_t {
+                if (index >= image->size()) return 0;
+                size_t n = std::min(maxLen, image->size() - index);
+                memcpy(buffer, image->data() + index, n);
+                return n;
+            });
+        response->addHeader("Content-Disposition", "attachment; filename=\"lockouts.bin\"");
+        response->addHeader("Cache-Control", "no-store");
+        request->send(response);
+    });
+    server.on("/api/lockouts-restore", HTTP_POST, handleRestoreRequest, handleRestoreChunk);
 
     auto *settingsHandler = new AsyncCallbackJsonWebHandler("/updateSettings",
         [](AsyncWebServerRequest *request, JsonVariant &json) {

@@ -157,6 +157,35 @@ form, #settingsForm {
     grid-column: 1 / -1;
 }
 
+.field-hint,
+.form-note {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.form-note {
+    margin: 0 0 14px;
+    line-height: 1.4;
+}
+
+/* Settings that are saved but not used yet */
+.form-later {
+    border: 1px dashed var(--border);
+    border-radius: 6px;
+    margin: 16px 0 0;
+    padding: 8px 12px 12px;
+    opacity: 0.55;
+}
+
+.form-later legend {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    padding: 0 6px;
+}
+
 label, .field label {
     display: block;
     font-size: 11px;
@@ -292,6 +321,13 @@ td {
 
 tr:last-child td { border-bottom: none; }
 tr:hover td { background: rgba(255,255,255,0.025); }
+
+/* The lockout table has many columns: tighter cells so it fits its card */
+#lockoutTable th,
+#lockoutTable td {
+    padding-left: 8px;
+    padding-right: 8px;
+}
 
 /* ── Section header row ── */
 .section-header {
@@ -603,92 +639,6 @@ canvas {
 #toggleSettings:hover { color: var(--accent); }
 
 /* ── Logs page ── */
-.status {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 16px;
-    margin-bottom: 16px;
-}
-
-.status-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-    gap: 10px;
-    margin-bottom: 14px;
-}
-
-.stat {
-    background: var(--surface2);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 12px 14px;
-}
-
-.stat-label {
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--text-muted);
-    margin-bottom: 4px;
-}
-
-.stat-value {
-    font-size: 22px;
-    font-weight: 700;
-    color: var(--accent);
-    letter-spacing: -0.5px;
-}
-
-.live-badge {
-    display: inline-block;
-    background: var(--danger);
-    color: white;
-    padding: 2px 7px;
-    border-radius: 4px;
-    font-size: 11px;
-    font-weight: 700;
-    margin-left: 8px;
-    vertical-align: middle;
-    animation: pulse 1.5s infinite;
-}
-
-@keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.3; }
-}
-
-.tabs {
-    display: flex;
-    gap: 2px;
-    border-bottom: 1px solid var(--border);
-    margin-bottom: 0;
-}
-
-.tab {
-    padding: 10px 16px;
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--text-muted);
-    cursor: pointer;
-    border-bottom: 2px solid transparent;
-    margin-bottom: -1px;
-    transition: color 0.15s;
-    user-select: none;
-}
-
-.tab:hover { color: var(--text); }
-
-.tab.active {
-    color: var(--accent);
-    border-bottom-color: var(--accent);
-    font-weight: 600;
-}
-
-.tab-content { display: none; }
-.tab-content.active { display: block; }
-
 .file-list {
     background: var(--surface);
     border: 1px solid var(--border);
@@ -754,15 +704,6 @@ canvas {
 .log-table tr:hover td { background: rgba(255,255,255,0.025); }
 
 .log-table tr.clickable { cursor: pointer; }
-
-.log-table tr.new-entry td {
-    animation: row-highlight 1s ease-out;
-}
-
-@keyframes row-highlight {
-    from { background: rgba(0, 200, 83, 0.15); }
-    to   { background: transparent; }
-}
 
 .map-row { display: none; }
 .map-row.expanded { display: table-row; }

@@ -41,6 +41,9 @@
             <!-- Filesystem Update -->
             <div class="card">
                 <div class="card-title">Filesystem Update</div>
+                <div style="font-size:12px; color:var(--warn); margin-bottom:10px;">
+                    Erases the saved lockouts and alert logs. Download a lockout backup below first.
+                </div>
                 <form enctype="multipart/form-data" id="upload_filesystem_form">
                     <div class="field">
                         <label>Binary (.bin)</label>
@@ -53,6 +56,30 @@
                 </form>
             </div>
 
+        </div>
+
+        <!-- Lockout Backup -->
+        <div class="card">
+            <div class="card-title">Lockout Backup</div>
+            <div style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">
+                Save the lockout list to your computer, and put it back after a filesystem update.
+                <span id="lockout_count"></span>
+            </div>
+            <div class="form-grid">
+                <div class="field">
+                    <label>Download</label>
+                    <a class="btn btn-primary" id="lockout_backup" href="/api/lockouts-backup" download="lockouts.bin"
+                       style="justify-content:center; text-decoration:none;">Download Lockouts</a>
+                </div>
+                <form enctype="multipart/form-data" id="lockout_restore_form" class="field" style="margin:0;">
+                    <label>Restore (replaces every lockout on the display)</label>
+                    <input type="file" name="lockouts" accept=".bin" required>
+                    <div style="margin-top:8px; display:flex; align-items:center; gap:12px;">
+                        <input type="submit" value="Restore Lockouts">
+                        <span id="lockout_prg" style="font-size:12px; color:var(--text-muted);">Ready</span>
+                    </div>
+                </form>
+            </div>
         </div>
 
         <!-- Individual File Upload -->
