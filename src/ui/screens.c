@@ -1631,6 +1631,14 @@ void create_screen_dispSettings() {
 }
 
 void tick_screen_dispSettings() {
+    // Show the current brightness (saved value, or one set from the web page)
+    {
+        lv_obj_t *slider = objects.slider_brightness;
+        int brightness = get_var_brightness();
+        if (!lv_obj_has_state(slider, LV_STATE_PRESSED) && lv_slider_get_value(slider) != brightness) {
+            lv_slider_set_value(slider, brightness, LV_ANIM_OFF);
+        }
+    }
     // Populate unit of speed drop-down
     {
         bool useImperial = get_var_useImperial();

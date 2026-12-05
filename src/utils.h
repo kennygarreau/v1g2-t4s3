@@ -5,6 +5,9 @@
 
 #include <vector>
 
+#define BRIGHTNESS_SAVE_DELAY_MS 1500
+void serviceBrightnessSave();
+
 extern "C" {
 #endif
 
