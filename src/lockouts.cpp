@@ -126,12 +126,13 @@ size_t lockoutCount() {
     return lockouts.size();
 }
 
-bool addLockout(const LockoutEntry &entry) {
+AddLockoutResult addLockout(const LockoutEntry &entry) {
     {
         std::lock_guard<std::mutex> lock(lockoutsMutex);
+        if (lockouts.size() >= LOCKOUT_MAX) return AddLockoutResult::ListFull;
         lockouts.push_back(entry);
     }
-    return saveLockouts();
+    return saveLockouts() ? AddLockoutResult::Saved : AddLockoutResult::SaveFailed;
 }
 
 bool deleteLockout(size_t index, uint32_t timestamp) {
@@ -270,10 +271,8 @@ void serviceLockoutTracking(bool alertsEnded) {
 
 // ---- Backup and restore ----
 
-static const uint32_t LOCKOUT_RESTORE_MAX = 2000;  // records; far more than anyone collects
-
 size_t lockoutBackupMaxBytes() {
-    return sizeof(LockoutFileHeader) + LOCKOUT_RESTORE_MAX * sizeof(LockoutEntry);
+    return sizeof(LockoutFileHeader) + LOCKOUT_MAX * sizeof(LockoutEntry);
 }
 
 std::vector<uint8_t> lockoutBackup() {
@@ -303,7 +302,11 @@ bool restoreLockouts(const uint8_t *data, size_t length, String &error, size_t &
         error = "This backup is from a different firmware version and cannot be read";
         return false;
     }
-    if (header.count > LOCKOUT_RESTORE_MAX || length != sizeof(header) + header.count * sizeof(LockoutEntry)) {
+    if (header.count > LOCKOUT_MAX) {
+        error = "The backup has more than " + String(LOCKOUT_MAX) + " lockouts";
+        return false;
+    }
+    if (length != sizeof(header) + header.count * sizeof(LockoutEntry)) {
         error = "The backup is damaged (its size does not match its contents)";
         return false;
     }

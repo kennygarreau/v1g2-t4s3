@@ -249,7 +249,7 @@ static void lockOutCurrentAlerts() {
     const int course = static_cast<int>(lroundf(gpsData.course)) % 360;
     xSemaphoreGive(gpsDataMutex);
 
-    int saved = 0, alreadyLocked = 0, notLockable = 0;
+    int saved = 0, alreadyLocked = 0, notLockable = 0, listFull = 0;
     for (const CurrentAlert &alert : copyCurrentAlerts()) {
         if (!(lockoutBandBit(alert.band) & autoLockoutSettings.bands)) {
             notLockable++;
@@ -274,7 +274,10 @@ static void lockOutCurrentAlerts() {
         entry.active = true;
         entry.entryType = true;  // manual
         entry.band = alert.band;
-        addLockout(entry);
+        if (addLockout(entry) == AddLockoutResult::ListFull) {
+            listFull++;
+            continue;
+        }
         trackNewLockout(entry);  // moved to where the alert is strongest once it ends
         saved++;
         Serial.printf("Lockout saved: %s %u MHz at %.6f, %.6f\n",
@@ -287,6 +290,7 @@ static void lockOutCurrentAlerts() {
         show_popup(text);
     }
     else if (saved == 1) show_popup("Lockout Saved");
+    else if (listFull) show_popup("Lockout List Full");
     else if (alreadyLocked) show_popup("Already Locked Out");
     else if (notLockable) show_popup("Band Not Lockable");
 }

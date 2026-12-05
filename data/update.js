@@ -27,7 +27,7 @@ function wireUpload(formId, url, progressId, confirmText, onDone) {
             if (xhr.status >= 200 && xhr.status < 300) {
                 // The device reports success or failure in the response text.
                 progress.textContent = xhr.responseText || 'Upload complete.';
-                if (onDone) onDone();
+                if (onDone) onDone(xhr, progress, submit);
             } else {
                 // Show the device's explanation when it sends one.
                 progress.textContent = xhr.responseText || ('Upload failed (HTTP ' + xhr.status + '). Please try again.');
@@ -41,6 +41,35 @@ function wireUpload(formId, url, progressId, confirmText, onDone) {
 
         xhr.send(new FormData(form));
     });
+}
+
+// The device unpacks a web bundle after the upload (202 reply): ask until it is done.
+function waitForBundle(xhr, progress, submit) {
+    if (xhr.status !== 202) return;
+    if (submit) submit.disabled = true;
+    const started = Date.now();
+    const check = async function () {
+        try {
+            const status = await (await fetch('/api/web-bundle-status', { cache: 'no-store' })).json();
+            if (status.state === 'done' || status.state === 'failed') {
+                progress.textContent = status.message;
+                if (submit) submit.disabled = false;
+                return;
+            }
+            if (status.state === 'installing') {
+                progress.textContent = 'Installing web files... ' + (status.progress || 0) + '%';
+            }
+        } catch (e) {
+            // busy or briefly unreachable: ask again
+        }
+        if (Date.now() - started > 300000) {  // a full install has taken 2 minutes
+            progress.textContent = 'No answer from the display. Reload this page to check.';
+            if (submit) submit.disabled = false;
+            return;
+        }
+        setTimeout(check, 1000);
+    };
+    setTimeout(check, 1000);
 }
 
 // "12 lockouts on the display now."
@@ -68,6 +97,8 @@ document.addEventListener('DOMContentLoaded', function () {
     wireUpload('lockout_restore_form', '/api/lockouts-restore', 'lockout_prg',
         'Replace every lockout on the display with the ones in this backup?', showLockoutCount);
     wireUpload('upload_form', '/updateFirmware', 'prg');
-    wireUpload('upload_filesystem_form', '/updateFilesystem', 'fs_prg');
+    wireUpload('upload_bundle_form', '/uploadWebBundle', 'bundle_prg', null, waitForBundle);
+    wireUpload('upload_filesystem_form', '/updateFilesystem', 'fs_prg',
+        'Flash a full filesystem image? This erases saved logs and lockouts. Download a lockout backup first.');
     wireUpload('upload_file_form', '/uploadFile', 'file_prg');
 });

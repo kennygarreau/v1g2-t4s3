@@ -38,21 +38,21 @@
                 </form>
             </div>
 
-            <!-- Filesystem Update -->
+            <!-- Web Files Update -->
             <div class="card">
-                <div class="card-title">Filesystem Update</div>
-                <div style="font-size:12px; color:var(--warn); margin-bottom:10px;">
-                    Erases the saved lockouts and alert logs. Download a lockout backup below first.
+                <div class="card-title">Web Files Update</div>
+                <div style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">
+                    Updates these pages from a release's web.tar. Logs and lockouts are kept; no reboot.
                 </div>
-                <form enctype="multipart/form-data" id="upload_filesystem_form">
+                <form enctype="multipart/form-data" id="upload_bundle_form">
                     <div class="field">
-                        <label>Binary (.bin)</label>
-                        <input type="file" name="filesystem" required>
+                        <label>Web bundle (web.tar)</label>
+                        <input type="file" name="bundle" accept=".tar" required>
                     </div>
                     <div style="margin-top:12px;">
-                        <input type="submit" value="Flash Filesystem">
+                        <input type="submit" value="Update Web Files">
                     </div>
-                    <div id="fs_prg" style="margin-top:10px; font-size:12px; color:var(--text-muted);">Ready</div>
+                    <div id="bundle_prg" style="margin-top:10px; font-size:12px; color:var(--text-muted);">Ready</div>
                 </form>
             </div>
 
@@ -62,7 +62,7 @@
         <div class="card">
             <div class="card-title">Lockout Backup</div>
             <div style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">
-                Save the lockout list to your computer, and put it back after a filesystem update.
+                Save the lockout list to your computer, and put it back after flashing a full filesystem image.
                 <span id="lockout_count"></span>
             </div>
             <div class="form-grid">
@@ -80,6 +80,25 @@
                     </div>
                 </form>
             </div>
+        </div>
+
+        <!-- Filesystem Update -->
+        <div class="card">
+            <div class="card-title">Full Filesystem Image</div>
+            <div style="font-size:12px; color:var(--warn); margin-bottom:10px;">
+                For a first install or to repair the web files: erases the saved lockouts and alert logs.
+                Download a lockout backup above first. To update the pages, use Web Files Update instead.
+            </div>
+            <form enctype="multipart/form-data" id="upload_filesystem_form">
+                <div class="field">
+                    <label>Binary (.bin)</label>
+                    <input type="file" name="filesystem" required>
+                </div>
+                <div style="margin-top:12px;">
+                    <input type="submit" value="Flash Filesystem">
+                </div>
+                <div id="fs_prg" style="margin-top:10px; font-size:12px; color:var(--text-muted);">Ready</div>
+            </form>
         </div>
 
         <!-- Individual File Upload -->

@@ -32,8 +32,14 @@ void loadLockouts();
 std::vector<LockoutEntry> copyLockouts();
 size_t lockoutCount();
 
-// Add a lockout and save the list. False if the save failed (the lockout is still kept until reboot).
-bool addLockout(const LockoutEntry &entry);
+// Most lockouts kept, and the most a restore accepts. Far more than anyone collects; it keeps
+// the Lockouts page and each save of the whole list small.
+static const size_t LOCKOUT_MAX = 2000;
+
+enum class AddLockoutResult { Saved, SaveFailed, ListFull };
+// Add a lockout and save the list. SaveFailed: the lockout is still kept until reboot.
+// ListFull: LOCKOUT_MAX reached, nothing added.
+AddLockoutResult addLockout(const LockoutEntry &entry);
 
 // Delete the lockout at index, if it is still the one created at timestamp (the list may
 // have changed since the page was loaded). Saves the list. False if no such lockout.

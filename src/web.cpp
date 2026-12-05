@@ -97,11 +97,10 @@ void getDeviceStats() {
     stats.heapFrag = (stats.freeHeap > 0) ? (100 - (largestBlock * 100 / stats.freeHeap)) : 0;
 }
 
-bool flushLogsToDisk(JsonDocument& doc, size_t *flushedCount = nullptr) {
-    // One flush at a time: the 2-minute timer and the Logs page button append to the same file.
+bool flushLogsToDisk(JsonDocument& doc) {
+    // One flush at a time: only the 2-minute timer calls this today, but it is cheap insurance.
     static std::mutex flushMutex;
     std::lock_guard<std::mutex> flushLock(flushMutex);
-    if (flushedCount) *flushedCount = 0;
 
     // Take the entries out under the lock and write them without it, so a slow flash
     // write never holds up alert handling. Anything not written goes back in front.
@@ -158,7 +157,6 @@ bool flushLogsToDisk(JsonDocument& doc, size_t *flushedCount = nullptr) {
     pruneOldLogFiles(pending.back().timestamp / 86400);  // the newest entry's day is "today"
     
     Serial.printf("Flushed %d entries to %s\n", written, filename.c_str());
-    if (flushedCount) *flushedCount = written;
     return true;
 }
 
@@ -253,27 +251,16 @@ void checkReboot() {
     }
 }
 
-uint32_t hexToUint32(const String &hex) {
+// "#rrggbb" or "rrggbb" to 0xRRGGBB. False for anything else, so callers keep the old color
+// instead of storing black.
+bool parseHexColor(const String &hex, uint32_t &color) {
     String cleanHex = hex.startsWith("#") ? hex.substring(1) : hex;
-
-    if (cleanHex.length() != 6) {
-        Serial.println("Error: Invalid hex length");
-        return 0;
-    }
-
+    if (cleanHex.length() != 6) return false;
     for (char c : cleanHex) {
-        if (!isxdigit(c)) {
-            Serial.println("Error: Invalid hex character");
-            return 0;
-        }
+        if (!isxdigit((unsigned char)c)) return false;
     }
-
-    uint32_t colorValue = strtoul(cleanHex.c_str(), nullptr, 16);
-    // Debugging output to verify the conversion
-    // Serial.print("Converted value: ");
-    // Serial.println(colorValue, HEX);
-
-    return colorValue;
+    color = strtoul(cleanHex.c_str(), nullptr, 16);
+    return true;
 }
 
 int countEntriesInFile(const String& filename) {
@@ -309,6 +296,7 @@ static String uploadTarget, uploadTemp, uploadError;
 static int uploadStatus = 200;
 static size_t uploadBytes = 0;
 static AsyncWebServerRequest *uploadOwner = nullptr; // one upload at a time
+static AsyncWebServerRequest *bundleOwner = nullptr; // a web files bundle (/uploadWebBundle) at a time
 
 static bool isAllowedWebPath(const String &path) {
     static const char *allowedExtensions[] = {".html", ".js", ".css", ".ico", ".woff2", ".png", ".svg", ".jpg"};
@@ -336,7 +324,7 @@ static void failUpload(int status, const String &message) {
 static void handleUploadChunk(AsyncWebServerRequest *request, const String &filename, size_t index,
                               uint8_t *data, size_t len, bool final) {
     if (!index) {
-        if (uploadOwner) return; // another upload is running; the request handler answers 409
+        if (uploadOwner || bundleOwner) return; // another upload is running; the request handler answers 409
         uploadOwner = request;
         uploadTarget = uploadTemp = uploadError = "";
         uploadStatus = 200;
@@ -421,7 +409,7 @@ static void handleRestoreChunk(AsyncWebServerRequest *request, const String &fil
     }
     if (restoreOwner != request || !restoreError.isEmpty()) return;
     if (restoreData.size() + len > lockoutBackupMaxBytes()) {
-        restoreError = "The file is too large to be a lockout backup";
+        restoreError = "The file is too large: a backup holds at most " + String(LOCKOUT_MAX) + " lockouts";
         restoreData.clear();
         return;
     }
@@ -462,6 +450,323 @@ static void handleUploadRequest(AsyncWebServerRequest *request) {
         request->send(uploadStatus, "text/plain", "Upload failed: " + uploadError);
     }
     uploadOwner = nullptr;
+}
+
+// ---- Web files bundle (/uploadWebBundle) ----
+// Updates every web page at once without touching saved logs or lockouts, unlike a full
+// filesystem image. The bundle is web.tar (tools/web_bundle.py): a plain ustar archive of data/.
+//
+// The web server task only collects the upload in memory (PSRAM): that task is on the 5-second
+// task watchdog, and LittleFS writes on this board can stall for several seconds (it rebooted
+// the display). A separate task, not watched, then installs it:
+//   1. reads the archive's index and checks it: web files only (the /uploadFile allow-list, so
+//      /logs and /lockouts.bin cannot be written), and update.html and update.js present;
+//   2. skips files that are already the same on flash (Chart.js, Leaflet and the like rarely
+//      change, and flash writes are slow);
+//   3. writes each changed file to <path>.new, and only once all are written swaps them in.
+// The Update page asks /api/web-bundle-status for the result, and the display shows a popup.
+static const size_t BUNDLE_MAX_FILES = 64;
+static const size_t BUNDLE_MAX_BYTES = 2 * 1024 * 1024;
+enum : int { BUNDLE_IDLE, BUNDLE_INSTALLING, BUNDLE_DONE, BUNDLE_FAILED };
+static std::atomic<int> bundleState{BUNDLE_IDLE};
+static std::atomic<int> bundleProgress{0};  // percent of the changed files written
+static uint8_t *bundleData = nullptr;       // the uploaded archive, in PSRAM
+static size_t bundleSize = 0, bundleCapacity = 0;
+static String bundleUploadError;            // receiving (web server task)
+static String bundleResult;                 // set before bundleState becomes DONE or FAILED
+
+struct BundleEntry {
+    String path;
+    size_t offset;  // of the file's data in the archive
+    size_t size;
+};
+
+static void bundleFreeData() {
+    if (bundleData) heap_caps_free(bundleData);
+    bundleData = nullptr;
+    bundleSize = bundleCapacity = 0;
+}
+
+// A ustar number: octal digits, ended by a space or NUL.
+static bool tarNumber(const uint8_t *field, size_t width, size_t &value) {
+    value = 0;
+    size_t i = 0;
+    while (i < width && field[i] == ' ') i++;
+    bool any = false;
+    for (; i < width && field[i] >= '0' && field[i] <= '7'; i++) {
+        value = value * 8 + (field[i] - '0');
+        any = true;
+    }
+    return any && (i == width || field[i] == ' ' || field[i] == 0);
+}
+
+static String tarString(const uint8_t *field, size_t width) {
+    size_t n = 0;
+    while (n < width && field[n]) n++;
+    String s;
+    s.reserve(n);
+    for (size_t i = 0; i < n; i++) s += (char)field[i];
+    return s;
+}
+
+// The archive's files and where their data is. Returns why the archive is refused, or "".
+static String bundleIndex(const uint8_t *data, size_t size, std::vector<BundleEntry> &entries) {
+    size_t offset = 0;
+    for (;;) {
+        if (size - offset < 512) return "The bundle is incomplete";
+        const uint8_t *h = data + offset;
+        offset += 512;
+        bool allZero = true;
+        for (size_t i = 0; i < 512 && allZero; i++) allZero = h[i] == 0;
+        if (allZero) break;  // end of archive
+
+        size_t storedSum, length;
+        if (memcmp(h + 257, "ustar", 5) != 0 || !tarNumber(h + 148, 8, storedSum)) {
+            return "Not a web files bundle (expected web.tar)";
+        }
+        size_t sum = 0;
+        for (size_t i = 0; i < 512; i++) sum += (i >= 148 && i < 156) ? ' ' : h[i];
+        if (sum != storedSum || !tarNumber(h + 124, 12, length)) return "The bundle is damaged";
+        if (length > size - offset) return "The bundle is incomplete";
+        const size_t dataOffset = offset;
+        offset += length + (512 - length % 512) % 512;
+        if (offset > size) offset = size;
+
+        const char type = h[156];
+        if (type == 'x' || type == 'g' || type == '5') continue;  // pax header or folder
+        if (type != '0' && type != 0) return "The bundle holds an entry that is not a plain file";
+
+        String prefix = tarString(h + 345, 155);
+        String path = tarString(h, 100);
+        if (!prefix.isEmpty()) path = prefix + "/" + path;
+        while (path.startsWith("./")) path = path.substring(2);
+        if (!path.startsWith("/")) path = "/" + path;
+        if (!isAllowedWebPath(path)) return "The bundle holds a file that is not a web file: " + path;
+        for (const BundleEntry &e : entries) {
+            if (e.path == path) return "The bundle holds " + path + " twice";
+        }
+        if (entries.size() >= BUNDLE_MAX_FILES) {
+            return "The bundle holds more than " + String(BUNDLE_MAX_FILES) + " files";
+        }
+        entries.push_back({path, dataOffset, length});
+    }
+    // A bundle without the pages that do updates is the wrong file; refuse it rather than
+    // risk leaving no way to fix things over the web.
+    bool hasUpdatePage = false, hasUpdateScript = false;
+    for (const BundleEntry &e : entries) {
+        hasUpdatePage |= e.path == "/update.html";
+        hasUpdateScript |= e.path == "/update.js";
+    }
+    if (!hasUpdatePage || !hasUpdateScript) {
+        return "Not a complete web files bundle (update.html or update.js is missing)";
+    }
+    return "";
+}
+
+// Is the file on flash already exactly this? Reads only, which are fast.
+static bool sameOnFlash(const String &path, const uint8_t *data, size_t size) {
+    if (!LittleFS.exists(path)) return false;
+    File f = LittleFS.open(path, "r");
+    if (!f || f.isDirectory() || f.size() != size) return false;
+    uint8_t buf[512];
+    bool same = true;
+    for (size_t done = 0; same && done < size; ) {
+        const size_t n = std::min(sizeof(buf), size - done);
+        same = f.read(buf, n) == n && memcmp(buf, data + done, n) == 0;
+        done += n;
+    }
+    f.close();
+    return same;
+}
+
+// Delete <path>.new files left by an install that was cut short (power lost, reboot).
+static void removeStaleBundleFiles(const String &dir) {
+    File root = LittleFS.open(dir);
+    if (!root || !root.isDirectory()) return;
+    std::vector<String> stale, subdirs;
+    for (File f = root.openNextFile(); f; f = root.openNextFile()) {
+        String path = f.path();
+        if (f.isDirectory()) {
+            if (path != "/logs") subdirs.push_back(path);
+        } else if (path.endsWith(".new")) {
+            stale.push_back(path);
+        }
+    }
+    root.close();
+    for (const String &path : stale) {
+        LittleFS.remove(path);
+        Serial.printf("Web bundle: removed leftover %s\n", path.c_str());
+    }
+    for (const String &sub : subdirs) removeStaleBundleFiles(sub);
+}
+
+// Write the changed files to <path>.new and swap them in. Returns why it failed, or "".
+static String bundleWrite(const std::vector<const BundleEntry *> &changed, uint32_t &slowest) {
+    size_t total = 0, written = 0;
+    for (const BundleEntry *e : changed) total += e->size;
+    // The new files sit beside the old ones until the swap, so both must fit.
+    const size_t freeBytes = LittleFS.totalBytes() - LittleFS.usedBytes();
+    if (total + 64 * 1024 > freeBytes) return "Not enough free space on the filesystem";
+
+    std::vector<String> done;
+    auto discard = [&done]() {
+        for (const String &path : done) LittleFS.remove(path + ".new");
+    };
+    for (const BundleEntry *e : changed) {
+        File f = LittleFS.open(e->path + ".new", FILE_WRITE, true);  // true: create parent folders
+        if (!f) {
+            discard();
+            return "Could not create " + e->path + ".new";
+        }
+        done.push_back(e->path);
+        // Small pieces with a pause between them, so the display and Bluetooth keep running.
+        for (size_t offset = 0; offset < e->size; offset += 4096) {
+            const size_t n = std::min<size_t>(4096, e->size - offset);
+            const uint32_t t = millis();
+            const bool ok = f.write(bundleData + e->offset + offset, n) == n;
+            slowest = std::max<uint32_t>(slowest, millis() - t);
+            if (!ok) {
+                f.close();
+                discard();
+                return "Write failed (filesystem full?)";
+            }
+            written += n;
+            bundleProgress = total ? (int)(written * 100 / total) : 100;
+            vTaskDelay(1);
+        }
+        f.close();
+    }
+
+    int failed = 0;
+    for (const String &path : done) {
+        if (LittleFS.exists(path)) LittleFS.remove(path);
+        if (!LittleFS.rename(path + ".new", path)) {
+            failed++;
+            Serial.printf("Web bundle: could not replace %s\n", path.c_str());
+        }
+        vTaskDelay(1);
+    }
+    if (failed) {
+        return "Could not replace " + String(failed) + " of " + String(done.size()) +
+               " files; upload the bundle again";
+    }
+    return "";
+}
+
+static void bundleInstallTask(void *) {
+    const uint32_t start = millis();
+    uint32_t slowest = 0;
+    removeStaleBundleFiles("/");
+
+    std::vector<BundleEntry> entries;
+    std::vector<const BundleEntry *> changed;
+    String error = bundleIndex(bundleData, bundleSize, entries);
+    if (error.isEmpty()) {
+        for (const BundleEntry &e : entries) {
+            if (!sameOnFlash(e.path, bundleData + e.offset, e.size)) changed.push_back(&e);
+            vTaskDelay(1);
+        }
+        error = bundleWrite(changed, slowest);
+    }
+
+    const size_t unchanged = entries.size() - changed.size();
+    Serial.printf("Web bundle %s: %u changed, %u unchanged, %u ms (slowest 4 KB write %u ms)\n",
+                  error.isEmpty() ? "installed" : "failed", (unsigned)changed.size(),
+                  (unsigned)unchanged, (unsigned)(millis() - start), (unsigned)slowest);
+    if (!error.isEmpty()) {
+        bundleResult = "Web files update failed: " + error;
+    } else if (changed.empty()) {
+        bundleResult = "All " + String(entries.size()) + " web files were already up to date.";
+    } else {
+        bundleResult = "Updated " + String(changed.size()) + (changed.size() == 1 ? " web file (" : " web files (") + String(unchanged) +
+                       " unchanged). Logs and lockouts were kept. Reload the page to see the new version.";
+    }
+    bundleFreeData();
+    bundleState = error.isEmpty() ? BUNDLE_DONE : BUNDLE_FAILED;
+    vTaskDelete(NULL);
+}
+
+static void handleBundleChunk(AsyncWebServerRequest *request, const String &filename, size_t index,
+                              uint8_t *data, size_t len, bool final) {
+    if (!index) {
+        if (bundleOwner || uploadOwner || bundleState == BUNDLE_INSTALLING) return;  // the request handler answers 409
+        bundleOwner = request;
+        bundleUploadError = "";
+        bundleFreeData();
+        request->onDisconnect([request]() {
+            if (bundleOwner == request) {
+                bundleFreeData();
+                bundleOwner = nullptr;
+            }
+        });
+        const size_t expected = request->contentLength();  // the whole form: a little more than the file
+        if (expected > BUNDLE_MAX_BYTES) {
+            bundleUploadError = "The file is too large to be a web files bundle";
+            return;
+        }
+        bundleData = (uint8_t *)heap_caps_malloc(expected, MALLOC_CAP_SPIRAM);
+        if (!bundleData) {
+            bundleUploadError = "Not enough memory for the bundle";
+            return;
+        }
+        bundleCapacity = expected;
+        Serial.printf("Web bundle upload start: %s\n", filename.c_str());
+    }
+    if (bundleOwner != request || !bundleUploadError.isEmpty()) return;
+    if (bundleSize + len > bundleCapacity) {
+        bundleUploadError = "The file is larger than the upload said";
+        bundleFreeData();
+        return;
+    }
+    memcpy(bundleData + bundleSize, data, len);
+    bundleSize += len;
+}
+
+static void handleBundleRequest(AsyncWebServerRequest *request) {
+    if (bundleOwner != request) {
+        if (bundleOwner || uploadOwner || bundleState == BUNDLE_INSTALLING) {
+            request->send(409, "text/plain", "Another upload is in progress");
+        } else {
+            request->send(400, "text/plain", "No file received");
+        }
+        return;
+    }
+    bundleOwner = nullptr;
+    if (!bundleUploadError.isEmpty()) {
+        bundleFreeData();
+        request->send(400, "text/plain", "Web files update failed: " + bundleUploadError);
+        return;
+    }
+    bundleProgress = 0;
+    bundleState = BUNDLE_INSTALLING;
+    // Core 1, like the web server: core 0's idle task is on the watchdog, and Bluetooth runs there.
+    if (xTaskCreatePinnedToCore(bundleInstallTask, "webBundle", 6144, NULL, 1, NULL, 1) != pdPASS) {
+        bundleFreeData();
+        bundleResult = "Web files update failed: could not start the install";
+        bundleState = BUNDLE_FAILED;
+        request->send(500, "text/plain", bundleResult);
+        return;
+    }
+    request->send(202, "text/plain", "Installing web files...");
+}
+
+// From the main loop (LVGL is not thread-safe): a popup while web files are installed, and
+// one with the result. Popups close by themselves after 1.5 s, so it is shown again each second.
+void serviceWebBundlePopup() {
+    static int shownState = BUNDLE_IDLE;
+    static uint32_t lastShown = 0;
+    const int state = bundleState;
+    if (state == BUNDLE_INSTALLING) {
+        if (shownState != BUNDLE_INSTALLING || millis() - lastShown >= 1000) {
+            char text[32];
+            snprintf(text, sizeof(text), "Web Update %d%%", (int)bundleProgress);
+            show_popup(text);
+            lastShown = millis();
+        }
+    } else if (shownState == BUNDLE_INSTALLING) {
+        show_popup(state == BUNDLE_DONE ? "Web Update Done" : "Web Update Failed");
+    }
+    shownState = state;
 }
 
 void setupLogRoutes() {
@@ -515,24 +820,6 @@ void setupLogRoutes() {
         request->send(200, "application/json", response);
     });
 
-    // Logs page "Flush" button: save the in-memory buffer now instead of at the next 2-minute flush.
-    server.on("/api/flush", HTTP_POST, [](AsyncWebServerRequest *request) {
-        JsonDocument entryDoc;
-        size_t flushed = 0;
-        bool success = flushLogsToDisk(entryDoc, &flushed);
-
-        JsonDocument doc;
-        doc["success"] = success;
-        doc["flushed"] = flushed;
-        doc["message"] = !success ? "Flush failed; the entries are still in the buffer"
-                       : flushed ? "Saved " + String(flushed) + " entries to the log file"
-                       : String("Nothing to save: the buffer is empty");
-
-        String response;
-        serializeJson(doc, response);
-        request->send(success ? 200 : 500, "application/json", response);
-    });
-
     // How long logs are kept (Logs page). Not under /api/logs/: that GET route takes any name.
     server.on("/api/log-settings", HTTP_GET, [](AsyncWebServerRequest *request) {
         request->send(200, "application/json", "{\"keepDays\":" + String(getLogKeepDays()) + "}");
@@ -570,24 +857,6 @@ void setupLogRoutes() {
         } else {
             request->send(404, "text/plain", "File not found");
         }
-    });
-
-    server.on("/api/buffer/clear", HTTP_POST, [](AsyncWebServerRequest *request) {
-        size_t clearedCount;
-        {
-            std::lock_guard<std::mutex> lock(logHistoryMutex);
-            clearedCount = logHistory.size();
-            logHistory.clear();
-        }
-        
-        JsonDocument doc;
-        doc["success"] = true;
-        doc["cleared"] = clearedCount;
-        doc["message"] = String("Cleared ") + clearedCount + " entries from buffer";
-        
-        String response;
-        serializeJson(doc, response);
-        request->send(200, "application/json", response);
     });
 
     server.on("/api/buffer", HTTP_GET, [](AsyncWebServerRequest *request) {
@@ -1114,6 +1383,18 @@ void setupWebServer()
     });
 
     server.on("/uploadFile", HTTP_POST, handleUploadRequest, handleUploadChunk);
+    server.on("/uploadWebBundle", HTTP_POST, handleBundleRequest, handleBundleChunk);
+    server.on("/api/web-bundle-status", HTTP_GET, [](AsyncWebServerRequest *request) {
+        static const char *names[] = {"idle", "installing", "done", "failed"};
+        const int state = bundleState;
+        JsonDocument doc;
+        doc["state"] = names[state];
+        if (state == BUNDLE_INSTALLING) doc["progress"] = (int)bundleProgress;
+        if (state == BUNDLE_DONE || state == BUNDLE_FAILED) doc["message"] = bundleResult;
+        String response;
+        serializeJson(doc, response);
+        request->send(200, "application/json", response);
+    });
 
     // AsyncCallbackJsonWebHandler buffers the whole body (it can arrive in several
     // TCP chunks) and parses it once; it replies 400 on bad JSON, 413 if too large.
@@ -1181,12 +1462,9 @@ void setupWebServer()
                 }
             }
             if (doc.containsKey("lockoutColor")) {
-                // "#rrggbb" only: hexToUint32 turns anything else into black.
-                String color = doc["lockoutColor"].as<String>();
-                bool valid = color.length() == 7 && color[0] == '#';
-                for (int i = 1; valid && i < 7; i++) valid = isxdigit((unsigned char)color[i]);
-                if (valid) {
-                    autoLockoutSettings.lockoutColor = hexToUint32(color);
+                uint32_t color;
+                if (parseHexColor(doc["lockoutColor"].as<String>(), color)) {
+                    autoLockoutSettings.lockoutColor = color;
                     preferences.putUInt("lockoutColor", autoLockoutSettings.lockoutColor);
                 } else {
                     rejected += rejected.isEmpty() ? "lockoutColor" : ", lockoutColor";
@@ -1377,9 +1655,14 @@ void setupWebServer()
                 isRebootPending = true;
             }
             if (doc.containsKey("textColor")) {
-                settings.textColor = hexToUint32(doc["textColor"].as<String>());
-                Serial.println("textColor: " + String(settings.textColor));
-                preferences.putUInt("textColor", settings.textColor);
+                uint32_t color;
+                if (parseHexColor(doc["textColor"].as<String>(), color)) {
+                    settings.textColor = color;
+                    Serial.println("textColor: " + String(settings.textColor));
+                    preferences.putUInt("textColor", settings.textColor);
+                } else {
+                    Serial.println("textColor ignored: not #rrggbb");
+                }
             }
             if (doc.containsKey("useDefaultV1Mode")) {
                 settings.useDefaultV1Mode = doc["useDefaultV1Mode"].as<bool>();

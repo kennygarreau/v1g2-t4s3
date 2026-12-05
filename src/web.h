@@ -44,6 +44,8 @@ extern const char *logFieldNames[];
 void systemManagerTask(void *pvParameters);
 void setupWebServer();
 void checkReboot();
+// From the main loop: the display popup while web files are installed.
+void serviceWebBundlePopup();
 void getDeviceStats();
 void bootDeviceStats();
 String readFileFromSPIFFS(const char* path);

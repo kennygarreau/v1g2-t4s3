@@ -303,6 +303,7 @@ void loop() {
 
   processAlertHold();
   serviceLockoutTracking(!alertPresent);
+  serviceWebBundlePopup();
   static uint32_t last_band_check = 0;
   static uint32_t last_status_print = 0;
   if (millis() - last_band_check > 100 && bt_connected) {
