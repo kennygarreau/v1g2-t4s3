@@ -59,6 +59,13 @@ void loadLockoutSettings() {
   autoLockoutSettings.requiredAlerts = preferences.getInt("requiredAlerts", 3);
   autoLockoutSettings.radius = preferences.getInt("lockoutRadius", 800);
   autoLockoutSettings.inactiveTime = preferences.getInt("inactiveTime", 3); // months
+  if (autoLockoutSettings.inactiveTime < 1 || autoLockoutSettings.inactiveTime > 12) {
+    autoLockoutSettings.inactiveTime = 3;
+  }
+  autoLockoutSettings.forgetPasses = preferences.getInt("forgetPasses", 3);
+  if (autoLockoutSettings.forgetPasses < 2 || autoLockoutSettings.forgetPasses > 5) {
+    autoLockoutSettings.forgetPasses = 3;
+  }
   autoLockoutSettings.bands = preferences.getUChar("lockoutBands", LOCKOUT_BANDS_DEFAULT) & LOCKOUT_BANDS_ALL;
   autoLockoutSettings.freqTolerance = preferences.getInt("freqTolerance", LOCKOUT_FREQ_TOLERANCE_DEFAULT);
   if (!isLockoutFreqTolerance(autoLockoutSettings.freqTolerance)) {

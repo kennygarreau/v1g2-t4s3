@@ -1059,6 +1059,7 @@ void setupWebServer()
                     case LockoutField::FREQUENCY:   sectionObj[lockoutFieldNames[i]] = lockout.frequency; break;
                 }
             }
+            sectionObj["quiet"] = lockout.quietPasses;  // auto lockouts: passes without hearing it
         }
     
         String response;
@@ -1201,6 +1202,7 @@ void setupWebServer()
         jsonDoc["setLockoutColor"] = autoLockoutSettings.setLockoutColor;
         jsonDoc["requiredAlertCount"] = autoLockoutSettings.requiredAlerts;
         jsonDoc["inactiveTime"] = autoLockoutSettings.inactiveTime;
+        jsonDoc["quietPassesToForget"] = autoLockoutSettings.forgetPasses;
         jsonDoc["lockoutBands"] = autoLockoutSettings.bands;
         jsonDoc["lockoutFreqTolerance"] = autoLockoutSettings.freqTolerance;
 
@@ -1452,6 +1454,8 @@ void setupWebServer()
                 preferences.putInt("lockoutRadius", autoLockoutSettings.radius);
             if (intInRange("inactiveTime", 1, 12, autoLockoutSettings.inactiveTime))        // months
                 preferences.putInt("inactiveTime", autoLockoutSettings.inactiveTime);
+            if (intInRange("quietPassesToForget", 2, 5, autoLockoutSettings.forgetPasses))
+                preferences.putInt("forgetPasses", autoLockoutSettings.forgetPasses);
             if (doc.containsKey("lockoutFreqTolerance")) {
                 int mhz = doc["lockoutFreqTolerance"] | -1;
                 if (isLockoutFreqTolerance(mhz)) {
@@ -1508,6 +1512,30 @@ void setupWebServer()
     lockoutDeleteHandler->setMethod(HTTP_POST);
     lockoutDeleteHandler->setMaxContentLength(256);
     server.addHandler(lockoutDeleteHandler);
+
+    // Keep an auto lockout as a manual one (never forgotten): {id, ts} as for delete.
+    auto *lockoutKeepHandler = new AsyncCallbackJsonWebHandler("/lockouts/keep",
+        [](AsyncWebServerRequest *request, JsonVariant &json) {
+            JsonObject doc = json.as<JsonObject>();
+            if (doc.isNull() || !doc["id"].is<unsigned int>() || !doc["ts"].is<unsigned long>()) {
+                request->send(400, "application/json", "{\"error\": \"Expected {id, ts}\"}");
+                return;
+            }
+            switch (keepLockout(doc["id"].as<unsigned int>(), doc["ts"].as<uint32_t>())) {
+                case KeepLockoutResult::Kept:
+                    request->send(200, "application/json", "{\"message\": \"Kept as a manual lockout\"}");
+                    break;
+                case KeepLockoutResult::NotFound:
+                    request->send(404, "application/json", "{\"error\": \"Lockout not found; reload the page\"}");
+                    break;
+                case KeepLockoutResult::NotAuto:
+                    request->send(409, "application/json", "{\"error\": \"Only a learned auto lockout can be kept\"}");
+                    break;
+            }
+    });
+    lockoutKeepHandler->setMethod(HTTP_POST);
+    lockoutKeepHandler->setMaxContentLength(256);
+    server.addHandler(lockoutKeepHandler);
 
     // Update page: back up and restore the lockout list. Not under /lockouts/: the GET route
     // for /lockouts also answers /lockouts/<anything>.

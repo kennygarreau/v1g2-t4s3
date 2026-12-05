@@ -67,10 +67,16 @@ void flushLockouts();
 // have changed since the page was loaded). Saved in the background. False if no such lockout.
 bool deleteLockout(size_t index, uint32_t timestamp);
 
+// Keep an auto lockout: it becomes a manual one, never forgotten. Same identification as
+// deleteLockout. NotFound: no such lockout; NotAuto: it is manual already, or still learning.
+enum class KeepLockoutResult { Kept, NotFound, NotAuto };
+KeepLockoutResult keepLockout(size_t index, uint32_t timestamp);
+
 // Is there an active lockout for this band, within toleranceMhz of this frequency and within
-// radiusMeters of the position?
+// radiusMeters of the position? seenAt (GPS time), for an alert the V1 reports: each matching
+// lockout was heard then (its lastSeen, and its quiet passes start again from 0).
 bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqMhz,
-                 int radiusMeters, int toleranceMhz);
+                 int radiusMeters, int toleranceMhz, uint32_t seenAt = 0);
 
 // Backup and restore (Update page). A backup is the /lockouts.bin image: header and records.
 std::vector<uint8_t> lockoutBackup();

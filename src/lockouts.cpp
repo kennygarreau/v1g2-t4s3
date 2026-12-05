@@ -3,6 +3,8 @@
 #include <math.h>
 #include <mutex>
 #include <atomic>
+#include <algorithm>
+#include <stddef.h>
 #include "v1_packet.h"
 
 // The list lives in memory; a save rewrites /lockouts.bin in full. A save writes a temporary
@@ -24,7 +26,28 @@ struct LockoutFileHeader {
     uint32_t count;
 };
 static const uint32_t LOCKOUT_MAGIC = 0x314B4F4C; // "LOK1"
-static const uint16_t LOCKOUT_VERSION = 1;
+static const uint16_t LOCKOUT_VERSION = 2;
+// Version 1 records are version 2 records without the quiet pass fields at the end.
+static const uint16_t LOCKOUT_V1_RECORD_SIZE = offsetof(LockoutEntry, quietPasses);
+static_assert(LOCKOUT_V1_RECORD_SIZE == 48, "version 1 lockout records are 48 bytes");
+
+// The records after a header, from a file or a backup; false if the header and length do not
+// describe a list this firmware reads (records: length bytes).
+static bool decodeLockoutRecords(const LockoutFileHeader &header, const uint8_t *records, size_t length,
+                                 std::vector<LockoutEntry> &out) {
+    size_t recordSize;
+    if (header.version == LOCKOUT_VERSION && header.recordSize == sizeof(LockoutEntry)) {
+        recordSize = sizeof(LockoutEntry);
+    } else if (header.version == 1 && header.recordSize == LOCKOUT_V1_RECORD_SIZE) {
+        recordSize = LOCKOUT_V1_RECORD_SIZE;
+    } else {
+        return false;
+    }
+    if (header.count > LOCKOUT_MAX || length != header.count * recordSize) return false;
+    out.assign(header.count, LockoutEntry{});
+    for (size_t i = 0; i < header.count; i++) memcpy(&out[i], records + i * recordSize, recordSize);
+    return true;
+}
 
 static std::vector<LockoutEntry> lockouts;
 static std::mutex lockoutsMutex;  // guards lockouts; held only briefly, never during flash I/O
@@ -76,14 +99,17 @@ static bool readLockoutFile(const char *path, std::vector<LockoutEntry> &out) {
     if (!file) return false;
 
     LockoutFileHeader header;
-    bool ok = file.read(reinterpret_cast<uint8_t *>(&header), sizeof(header)) == sizeof(header) &&
-              header.magic == LOCKOUT_MAGIC && header.version == LOCKOUT_VERSION &&
-              header.recordSize == sizeof(LockoutEntry) &&
-              file.size() == sizeof(header) + header.count * sizeof(LockoutEntry);
+    bool ok = file.size() >= sizeof(header) && file.size() <= lockoutBackupMaxBytes() &&
+              file.read(reinterpret_cast<uint8_t *>(&header), sizeof(header)) == sizeof(header) &&
+              header.magic == LOCKOUT_MAGIC;
     if (ok) {
-        out.resize(header.count);
-        size_t bytes = header.count * sizeof(LockoutEntry);
-        ok = bytes == 0 || file.read(reinterpret_cast<uint8_t *>(out.data()), bytes) == bytes;
+        std::vector<uint8_t> records(file.size() - sizeof(header));
+        ok = (records.empty() || file.read(records.data(), records.size()) == records.size()) &&
+             decodeLockoutRecords(header, records.data(), records.size(), out);
+        if (ok && header.version != LOCKOUT_VERSION) {
+            Serial.printf("Lockouts: %s is version %u; it is rewritten as version %u at the next save\n",
+                          path, header.version, LOCKOUT_VERSION);
+        }
     }
     file.close();
     if (!ok) {
@@ -137,15 +163,23 @@ static void saveNow() {
     if (!saveLockouts()) markChanged(false);  // try again later
 }
 
-static void dropStaleCandidates();
+static bool dropStaleCandidates();
+static void serviceForgetting();
 
 static void lockoutSaveTask(void *) {
-    uint32_t lastSweepMs = 0;
+    // The sweep: every minute until it has run once with GPS time (drives are often short),
+    // then every 10 minutes.
+    uint32_t lastSweepMs = millis(), lastForgetMs = 0;
+    bool swept = false;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(500));
-        if (millis() - lastSweepMs >= 10 * 60000) {
+        if (millis() - lastSweepMs >= (swept ? 10 * 60000 : 60000)) {
             lastSweepMs = millis();
-            dropStaleCandidates();
+            if (dropStaleCandidates()) swept = true;
+        }
+        if (millis() - lastForgetMs >= 1000) {
+            lastForgetMs = millis();
+            serviceForgetting();
         }
         const uint32_t since = changedSinceMs;
         if (!since) continue;
@@ -213,6 +247,21 @@ bool deleteLockout(size_t index, uint32_t timestamp) {
     return true;
 }
 
+KeepLockoutResult keepLockout(size_t index, uint32_t timestamp) {
+    {
+        std::lock_guard<std::mutex> lock(lockoutsMutex);
+        if (index >= lockouts.size() || lockouts[index].timestamp != timestamp) return KeepLockoutResult::NotFound;
+        LockoutEntry &l = lockouts[index];
+        if (l.entryType || !l.active) return KeepLockoutResult::NotAuto;
+        l.entryType = true;  // manual
+        l.quietPasses = 0;
+        l.quietTime = 0;
+        Serial.printf("Lockouts: kept %s %d MHz as a manual lockout\n", lockoutBandName(l.band), l.frequency);
+    }
+    markChanged(true);
+    return KeepLockoutResult::Kept;
+}
+
 static double distanceMeters(double lat1, double lon1, double lat2, double lon2) {
     const double R = 6371000.0;
     const double toRad = M_PI / 180.0;
@@ -239,16 +288,36 @@ struct LockoutArea {
     }
 };
 
+// Last seen times reach flash at most this often per lockout (they are only compared with
+// Inactive Time, in months); a quiet pass count going back to 0 is saved straight away.
+static const int32_t LAST_SEEN_SAVE_SECONDS = 3600;
+
 bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqMhz,
-                 int radiusMeters, int toleranceMhz) {
+                 int radiusMeters, int toleranceMhz, uint32_t seenAt) {
     const LockoutArea area(latitude, longitude, radiusMeters);
-    std::lock_guard<std::mutex> lock(lockoutsMutex);
-    for (const LockoutEntry &lockout : lockouts) {
-        if (!lockout.active || lockout.band != band) continue;
-        if (band != BAND_LASER && abs(lockout.frequency - (int)freqMhz) > toleranceMhz) continue;
-        if (area.contains(lockout)) return true;
+    bool matched = false, save = false;
+    {
+        std::lock_guard<std::mutex> lock(lockoutsMutex);
+        for (LockoutEntry &lockout : lockouts) {
+            if (!lockout.active || lockout.band != band) continue;
+            if (band != BAND_LASER && abs(lockout.frequency - (int)freqMhz) > toleranceMhz) continue;
+            if (!area.contains(lockout)) continue;
+            matched = true;
+            if (!seenAt) break;
+            // Heard again: refresh every match, so none of them is taken for gone.
+            if ((int32_t)(seenAt - lockout.lastSeen) <= 0) continue;
+            if ((int32_t)(seenAt - lockout.lastSeen) >= LAST_SEEN_SAVE_SECONDS) save = true;
+            lockout.lastSeen = seenAt;
+            if (lockout.quietPasses) {
+                Serial.printf("Lockouts: %s %d MHz heard again after %u quiet passes\n",
+                              lockoutBandName(lockout.band), lockout.frequency, lockout.quietPasses);
+                lockout.quietPasses = 0;
+                save = true;
+            }
+        }
     }
-    return false;
+    if (save) markChanged(false);
+    return matched;
 }
 
 // ---- Auto lockouts: learning ----
@@ -344,30 +413,151 @@ void learnLockoutHit(uint8_t band, uint16_t freqMhz, uint8_t strength, int direc
     markChanged(isNew || counted);
 }
 
-// From the save task, every few minutes: drop candidates not seen for CANDIDATE_KEEP_SECONDS.
-static void dropStaleCandidates() {
+// From the save task, every few minutes: drop candidates not seen for CANDIDATE_KEEP_SECONDS,
+// and (while auto lockouts are enabled) auto lockouts not heard for Inactive Time.
+static const uint32_t SECONDS_PER_MONTH = 30 * 86400;
+static bool dropStaleCandidates() {
     uint32_t now = 0;
     if (gpsAvailable && xSemaphoreTake(gpsDataMutex, pdMS_TO_TICKS(50))) {
         now = gpsData.rawTime;
         xSemaphoreGive(gpsDataMutex);
     }
-    if (!now) return;  // no GPS time to compare with
-    size_t dropped = 0;
+    if (!now) return false;  // no GPS time to compare with
+    const bool forget = autoLockoutSettings.enable;
+    const int32_t inactiveSeconds = autoLockoutSettings.inactiveTime * SECONDS_PER_MONTH;
+    size_t dropped = 0, forgotten = 0;
     {
         std::lock_guard<std::mutex> lock(lockoutsMutex);
         for (auto it = lockouts.begin(); it != lockouts.end();) {
-            if (isCandidate(*it) && (int32_t)(now - it->lastSeen) > (int32_t)CANDIDATE_KEEP_SECONDS) {
+            const int32_t unseen = (int32_t)(now - it->lastSeen);
+            if (isCandidate(*it) && unseen > (int32_t)CANDIDATE_KEEP_SECONDS) {
                 it = lockouts.erase(it);
                 dropped++;
+            } else if (forget && it->active && !it->entryType && unseen > inactiveSeconds) {
+                Serial.printf("Lockouts: forgot %s %d MHz: not heard for %d days\n",
+                              lockoutBandName(it->band), it->frequency, (int)(unseen / 86400));
+                it = lockouts.erase(it);
+                forgotten++;
             } else {
                 ++it;
             }
         }
     }
-    if (dropped) {
-        Serial.printf("Lockouts: dropped %u candidates not seen for 7 days\n", (unsigned)dropped);
-        markChanged(false);
+    if (dropped) Serial.printf("Lockouts: dropped %u candidates not seen for 7 days\n", (unsigned)dropped);
+    if (dropped || forgotten) markChanged(false);
+    return true;
+}
+
+// ---- Auto lockouts: forgetting sources that are gone ----
+//
+// A quiet pass: the car drives into an auto lockout's radius and out again (moving, with a GPS
+// fix and the V1 connected throughout, and coming within half the radius of it) while the V1
+// never reports its alert. Quiet passes are counted at most once per Learning Time, like the
+// passes that learned it; Quiet Passes to Forget of them in a row, and the lockout is deleted.
+// Hearing it again (isLockedOut with seenAt) starts the count again from 0.
+// Manual lockouts are never forgotten.
+
+struct QuietVisit {
+    uint32_t timestamp;  // identifies the lockout, with band and frequency
+    uint8_t band;
+    int frequency;
+    uint32_t enteredAt;  // GPS time
+    double closest;      // metres
+    bool moved;          // above the speed that counts as a pass
+    bool valid;          // fix and V1 connection held all the way through
+};
+static std::vector<QuietVisit> visits;  // only the save task touches it
+
+static bool sameLockout(const QuietVisit &v, const LockoutEntry &l) {
+    return l.timestamp == v.timestamp && l.band == v.band && l.frequency == v.frequency;
+}
+
+static void serviceForgetting() {
+    const lockoutSettings &cfg = autoLockoutSettings;
+    if (!cfg.enable) {
+        visits.clear();
+        return;
     }
+    bool haveFix = false;
+    double latitude = 0, longitude = 0;
+    int speed = 0;
+    uint32_t now = 0;
+    if (gpsAvailable && xSemaphoreTake(gpsDataMutex, pdMS_TO_TICKS(50))) {
+        latitude = gpsData.latitude;
+        longitude = gpsData.longitude;
+        speed = gpsData.speed;
+        now = gpsData.rawTime;
+        xSemaphoreGive(gpsDataMutex);
+        haveFix = gpsAvailable && now;
+    }
+    if (!haveFix || !bt_connected || settings.displayTest) {  // store mode: alerts are made up
+        // Alerts may be missed now: no visit under way may count. They end once the car is
+        // seen outside the radius again.
+        for (QuietVisit &v : visits) v.valid = false;
+        return;
+    }
+
+    const int radius = cfg.radius;
+    const int leaveRadius = radius + std::max(50, radius / 4);  // margin for GPS wander at the edge
+    const bool moving = speed >= (settings.unitSystem == IMPERIAL ? 5 : 8);
+    const int32_t gapSeconds = cfg.learnMinutes * 60;
+    const LockoutArea near(latitude, longitude, leaveRadius);
+    std::vector<bool> stillNear(visits.size(), false);
+    bool changed = false;
+
+    std::lock_guard<std::mutex> lock(lockoutsMutex);
+    for (const LockoutEntry &l : lockouts) {
+        if (!l.active || l.entryType || !(lockoutBandBit(l.band) & cfg.bands)) continue;
+        if (!near.contains(l)) continue;
+        const double distance = distanceMeters(latitude, longitude, l.latitude, l.longitude);
+        size_t i = 0;
+        while (i < visits.size() && !sameLockout(visits[i], l)) i++;
+        if (i == visits.size()) {
+            if (distance <= radius) {
+                visits.push_back({l.timestamp, l.band, l.frequency, now, distance, moving, true});
+                stillNear.push_back(true);
+            }
+            continue;
+        }
+        stillNear[i] = true;
+        visits[i].closest = std::min(visits[i].closest, distance);
+        visits[i].moved = visits[i].moved || moving;
+    }
+
+    // Visits that are over: the car has left the radius (or the lockout is gone).
+    for (size_t i = visits.size(); i-- > 0;) {
+        if (stillNear[i]) continue;
+        const QuietVisit v = visits[i];
+        visits.erase(visits.begin() + i);
+        auto it = std::find_if(lockouts.begin(), lockouts.end(),
+                               [&v](const LockoutEntry &l) { return sameLockout(v, l); });
+        if (it == lockouts.end()) continue;
+        LockoutEntry &l = *it;
+        if ((int32_t)(l.lastSeen - v.enteredAt) >= 0) continue;  // heard on the way through
+        const char *why = nullptr;
+        if (!v.valid) why = "GPS fix or V1 connection lost on the way";
+        else if (!v.moved) why = "not moving";
+        else if (v.closest > radius / 2.0) why = "did not get close enough";
+        else if ((int32_t)(now - l.lastSeen) < gapSeconds || (l.quietPasses && (int32_t)(now - l.quietTime) < gapSeconds))
+            why = "too soon after the last pass";
+        if (why) {
+            Serial.printf("Lockouts: passed %s %d MHz without hearing it; not counted: %s\n",
+                          lockoutBandName(l.band), l.frequency, why);
+            continue;
+        }
+        if (l.quietPasses < 255) l.quietPasses++;
+        l.quietTime = now;
+        changed = true;
+        if (l.quietPasses >= cfg.forgetPasses) {
+            Serial.printf("Lockouts: forgot %s %d MHz after %d quiet passes\n",
+                          lockoutBandName(l.band), l.frequency, l.quietPasses);
+            lockouts.erase(it);
+        } else {
+            Serial.printf("Lockouts: passed %s %d MHz without hearing it (quiet pass %d of %d)\n",
+                          lockoutBandName(l.band), l.frequency, l.quietPasses, cfg.forgetPasses);
+        }
+    }
+    if (changed) markChanged(false);
 }
 
 // ---- Placing a new manual lockout at the strongest point ----
@@ -497,7 +687,9 @@ bool restoreLockouts(const uint8_t *data, size_t length, String &error, size_t &
         error = "Not a lockout backup";
         return false;
     }
-    if (header.version != LOCKOUT_VERSION || header.recordSize != sizeof(LockoutEntry)) {
+    const bool knownVersion = (header.version == LOCKOUT_VERSION && header.recordSize == sizeof(LockoutEntry)) ||
+                              (header.version == 1 && header.recordSize == LOCKOUT_V1_RECORD_SIZE);
+    if (!knownVersion) {
         error = "This backup is from a different firmware version and cannot be read";
         return false;
     }
@@ -505,13 +697,11 @@ bool restoreLockouts(const uint8_t *data, size_t length, String &error, size_t &
         error = "The backup has more than " + String(LOCKOUT_MAX) + " lockouts";
         return false;
     }
-    if (length != sizeof(header) + header.count * sizeof(LockoutEntry)) {
+    std::vector<LockoutEntry> restored;
+    if (!decodeLockoutRecords(header, data + sizeof(header), length - sizeof(header), restored)) {
         error = "The backup is damaged (its size does not match its contents)";
         return false;
     }
-
-    std::vector<LockoutEntry> restored(header.count);
-    if (header.count) memcpy(restored.data(), data + sizeof(header), header.count * sizeof(LockoutEntry));
     for (size_t i = 0; i < restored.size(); i++) {
         const LockoutEntry &e = restored[i];
         if (!lockoutBandBit(e.band) || !(fabs(e.latitude) <= 90) || !(fabs(e.longitude) <= 180)) {

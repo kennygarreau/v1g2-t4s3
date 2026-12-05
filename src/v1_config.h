@@ -57,6 +57,13 @@ struct LockoutEntry {
     bool active; // 0: inactive, 1: active
     bool entryType; // 0: auto 1: manual
     uint8_t band;   // Band (v1_packet.h): BAND_X, BAND_K, BAND_KA or BAND_LASER
+
+    // Lockout file version 2 (version 1 records end above, and are read with these zero).
+    // Auto lockouts: passes through the lockout without hearing it, since it was last heard,
+    // and when the last of them was counted.
+    uint8_t quietPasses;
+    uint8_t reserved[3];
+    uint32_t quietTime;
 };
 
 /**
@@ -93,7 +100,8 @@ struct lockoutSettings {
     int radius;
     bool setLockoutColor;
     uint32_t lockoutColor;
-    int inactiveTime;
+    int inactiveTime;   // months: auto lockouts not heard this long are forgotten
+    int forgetPasses;   // auto lockouts: quiet passes in a row that forget one
     uint8_t bands;  // LOCKOUT_BAND_* bits (lockouts.h): bands that may be locked out
     int freqTolerance;  // MHz either side of a lockout's frequency that still matches (radar bands)
 };

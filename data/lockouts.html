@@ -137,16 +137,27 @@
                             <span class="field-hint">A source heard again counts as another pass only after this long without it, so one drive past counts once.</span>
                         </div>
                         <div class="field">
-                            <label for="inactiveTime">Inactive Time (months)</label>
-                            <select id="inactiveTime" name="inactiveTime" disabled>
-                                <option value="1">1</option>
+                            <label for="forgetPasses">Quiet Passes to Forget</label>
+                            <select id="forgetPasses" name="forgetPasses">
                                 <option value="2">2</option>
                                 <option value="3">3</option>
                                 <option value="4">4</option>
                                 <option value="5">5</option>
-                                <option value="6">6</option>
                             </select>
-                            <span class="field-hint">Forgetting sources that are gone comes in the next step.</span>
+                            <span class="field-hint">An auto lockout is deleted after this many passes in a row through it without the alert, at least Learning Time apart.</span>
+                        </div>
+                        <div class="field">
+                            <label for="inactiveTime">Inactive Time</label>
+                            <select id="inactiveTime" name="inactiveTime">
+                                <option value="1">1 month</option>
+                                <option value="2">2 months</option>
+                                <option value="3">3 months</option>
+                                <option value="4">4 months</option>
+                                <option value="5">5 months</option>
+                                <option value="6">6 months</option>
+                                <option value="12">12 months</option>
+                            </select>
+                            <span class="field-hint">An auto lockout not heard for this long is deleted, even if you have not driven past it. Manual lockouts are never deleted by themselves.</span>
                         </div>
                     </div>
                 </fieldset>
@@ -172,6 +183,7 @@
                     <label><input type="checkbox" id="filter-k" checked> K-band</label>
                     <label><input type="checkbox" id="filter-ka" checked> Ka-band</label>
                     <label><input type="checkbox" id="filter-laser" checked> Laser</label>
+                    <label title="Sources heard once or more that are not locked out yet; they do not mute"><input type="checkbox" id="filter-learning"> Show learning <span id="learning-count"></span></label>
                 </div>
             </div>
 
@@ -179,7 +191,8 @@
             <table id="lockoutTable">
                 <thead>
                     <tr>
-                        <th>Timestamp</th>
+                        <th>Added</th>
+                        <th>Last Heard</th>
                         <th>Type</th>
                         <th>Location</th>
                         <th>Direction</th>
@@ -189,7 +202,7 @@
                         <th>Strength</th>
                         <th>Count</th>
                         <th>Course</th>
-                        <th>Active</th>
+                        <th>Status</th>
                         <th></th>
                     </tr>
                 </thead>

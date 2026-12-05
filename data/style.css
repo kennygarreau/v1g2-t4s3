@@ -331,6 +331,7 @@ tr:hover td { background: rgba(255,255,255,0.025); }
     padding-left: 8px;
     padding-right: 8px;
 }
+.nowrap { white-space: nowrap; }
 
 /* ── Section header row ── */
 .section-header {
@@ -625,6 +626,14 @@ canvas {
     font-weight: 400;
     letter-spacing: 0;
 }
+
+/* Lockouts table: a second line in a cell, and the row's buttons */
+.cell-note {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+.lockout-actions .btn { display: block; width: 100%; padding: 3px 10px; font-size: 12px; }
+.lockout-actions .btn + .btn { margin-top: 6px; }
 
 /* Collapsible settings toggle */
 #toggleSettings {
