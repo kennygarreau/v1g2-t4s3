@@ -2,11 +2,18 @@
 #include <LittleFS.h>
 #include <math.h>
 #include <mutex>
+#include <atomic>
 #include "v1_packet.h"
 
-// The list lives in memory; every change rewrites /lockouts.bin in full. A save writes a
-// temporary file first and then swaps it in, so a power cut mid-save keeps the old list
-// (or, if it hits between the two steps, the new one is picked up from the temporary file).
+// The list lives in memory; a save rewrites /lockouts.bin in full. A save writes a temporary
+// file first and then swaps it in, so a power cut mid-save keeps the old list (or, if it hits
+// between the two steps, the new one is picked up from the temporary file).
+//
+// Saves happen in a background task (lockoutSaveTask), never in the caller: the display loop
+// and the web server must not wait on flash (a full list of 2000 takes ~1.7 s to write, and
+// the web server task is on a 5 s watchdog). A change marks the list as changed:
+//   urgent (manual add, delete, move, restore): written 2 s later, so a burst becomes one write;
+//   not urgent (auto learning): written once alerts have been quiet for 30 s, or after 5 min.
 static const char *LOCKOUT_FILE = "/lockouts.bin";
 static const char *LOCKOUT_TEMP = "/lockouts.tmp";
 
@@ -22,6 +29,13 @@ static const uint16_t LOCKOUT_VERSION = 1;
 static std::vector<LockoutEntry> lockouts;
 static std::mutex lockoutsMutex;  // guards lockouts; held only briefly, never during flash I/O
 static std::mutex saveMutex;      // one save at a time, so saves land in order
+
+static const uint32_t SAVE_URGENT_DELAY_MS = 2000;
+static const uint32_t SAVE_QUIET_MS = 30000;        // no alerts this long: a good time to save
+static const uint32_t SAVE_MAX_DELAY_MS = 5 * 60000;
+static std::atomic<uint32_t> changedSinceMs{0};     // first unsaved change; 0: nothing to save
+static std::atomic<bool> changeUrgent{false};
+static std::atomic<uint32_t> lastAlertMs{0};        // last time serviceLockoutTracking saw alerts
 
 uint8_t lockoutBandBit(uint8_t band) {
     switch (band) {
@@ -101,6 +115,38 @@ static bool saveLockouts() {
     return true;
 }
 
+static void markChanged(bool urgent) {
+    uint32_t now = millis();
+    if (now == 0) now = 1;  // 0 means "nothing to save"
+    uint32_t none = 0;
+    changedSinceMs.compare_exchange_strong(none, now);
+    if (urgent) changeUrgent = true;
+}
+
+// Clear the changed mark, then save: a change made during the save marks the list again.
+static void saveNow() {
+    changedSinceMs = 0;
+    changeUrgent = false;
+    if (!saveLockouts()) markChanged(false);  // try again later
+}
+
+static void lockoutSaveTask(void *) {
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        const uint32_t since = changedSinceMs;
+        if (!since) continue;
+        const uint32_t now = millis();
+        const uint32_t waited = now - since;
+        const bool due = waited >= SAVE_MAX_DELAY_MS ||
+                         (waited >= SAVE_URGENT_DELAY_MS && (changeUrgent || now - lastAlertMs >= SAVE_QUIET_MS));
+        if (due) saveNow();
+    }
+}
+
+void flushLockouts() {
+    if (changedSinceMs) saveNow();
+}
+
 void loadLockouts() {
     std::vector<LockoutEntry> loaded;
     bool ok = readLockoutFile(LOCKOUT_FILE, loaded);
@@ -114,6 +160,13 @@ void loadLockouts() {
         lockouts.swap(loaded);
     }
     Serial.printf("Lockouts: loaded %u\n", (unsigned)lockoutCount());
+
+    static bool saverStarted = false;
+    if (!saverStarted) {
+        saverStarted = true;
+        // Core 1 at priority 1, beside the display loop (which yields each pass).
+        xTaskCreatePinnedToCore(lockoutSaveTask, "lockoutSave", 4096, NULL, 1, NULL, 1);
+    }
 }
 
 std::vector<LockoutEntry> copyLockouts() {
@@ -132,7 +185,8 @@ AddLockoutResult addLockout(const LockoutEntry &entry) {
         if (lockouts.size() >= LOCKOUT_MAX) return AddLockoutResult::ListFull;
         lockouts.push_back(entry);
     }
-    return saveLockouts() ? AddLockoutResult::Saved : AddLockoutResult::SaveFailed;
+    markChanged(true);
+    return AddLockoutResult::Added;
 }
 
 bool deleteLockout(size_t index, uint32_t timestamp) {
@@ -141,7 +195,7 @@ bool deleteLockout(size_t index, uint32_t timestamp) {
         if (index >= lockouts.size() || lockouts[index].timestamp != timestamp) return false;
         lockouts.erase(lockouts.begin() + index);
     }
-    saveLockouts();
+    markChanged(true);
     return true;
 }
 
@@ -223,6 +277,7 @@ void updateLockoutTracking(uint8_t band, uint16_t freqMhz, uint8_t strength, con
 }
 
 void serviceLockoutTracking(bool alertsEnded) {
+    if (!alertsEnded) lastAlertMs = millis();
     std::vector<LockoutTrack> finished;
     {
         std::lock_guard<std::mutex> lock(tracksMutex);
@@ -266,7 +321,7 @@ void serviceLockoutTracking(bool alertsEnded) {
             }
         }
     }
-    if (changed) saveLockouts();
+    if (changed) markChanged(true);
 }
 
 // ---- Backup and restore ----
@@ -330,10 +385,7 @@ bool restoreLockouts(const uint8_t *data, size_t length, String &error, size_t &
         tracks.clear();  // they point at lockouts that are gone
     }
     count = header.count;
-    if (!saveLockouts()) {
-        error = "Restored, but saving to flash failed; the lockouts are lost at the next restart";
-        return false;
-    }
+    markChanged(true);
     Serial.printf("Lockouts: restored %u from a backup\n", (unsigned)count);
     return true;
 }

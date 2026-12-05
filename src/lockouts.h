@@ -36,13 +36,16 @@ size_t lockoutCount();
 // the Lockouts page and each save of the whole list small.
 static const size_t LOCKOUT_MAX = 2000;
 
-enum class AddLockoutResult { Saved, SaveFailed, ListFull };
-// Add a lockout and save the list. SaveFailed: the lockout is still kept until reboot.
-// ListFull: LOCKOUT_MAX reached, nothing added.
+enum class AddLockoutResult { Added, ListFull };
+// Add a lockout; it is saved in the background a moment later. ListFull: LOCKOUT_MAX reached,
+// nothing added.
 AddLockoutResult addLockout(const LockoutEntry &entry);
 
+// Save now if there are unsaved changes; call before a planned restart.
+void flushLockouts();
+
 // Delete the lockout at index, if it is still the one created at timestamp (the list may
-// have changed since the page was loaded). Saves the list. False if no such lockout.
+// have changed since the page was loaded). Saved in the background. False if no such lockout.
 bool deleteLockout(size_t index, uint32_t timestamp);
 
 // Is there an active lockout for this band, within toleranceMhz of this frequency and within
@@ -54,7 +57,7 @@ bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqM
 std::vector<uint8_t> lockoutBackup();
 // Largest backup a restore accepts.
 size_t lockoutBackupMaxBytes();
-// Replace every lockout with the ones in a backup image and save. On failure nothing changes
+// Replace every lockout with the ones in a backup image (saved in the background). On failure nothing changes
 // and error says why. count: how many lockouts were restored.
 bool restoreLockouts(const uint8_t *data, size_t length, String &error, size_t &count);
 

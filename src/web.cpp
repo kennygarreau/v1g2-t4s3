@@ -243,6 +243,7 @@ void serveCachedStaticFile(AsyncWebServer &server, const char *path, const char 
 void checkReboot() {
     if (isRebootPending && millis() - rebootTime >= 3000) {
         Serial.println("Rebooting...");
+        flushLockouts();  // unsaved lockout changes
         show_popup("Rebooting...");
         ui_tick();
         lv_task_handler();
