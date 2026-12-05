@@ -104,7 +104,7 @@
 
                 <fieldset class="form-section">
                     <legend>Auto Lockouts</legend>
-                    <p class="form-note">The display learns sources it hears in the same place on separate trips, and locks them out by itself. X and K only (within the bands above); never Ka or laser. Sources still being learned do not mute.</p>
+                    <p class="form-note">The display learns sources it hears in the same place on separate trips, and locks them out automatically. Currently X and K only (within the bands above). Sources still being learned do not mute.</p>
                     <div class="form-grid">
                         <div class="field">
                             <label for="enableLockouts">Enable Auto Lockouts</label>
@@ -134,7 +134,7 @@
                                 <option value="720">12 hours</option>
                                 <option value="1440">24 hours</option>
                             </select>
-                            <span class="field-hint">A source heard again counts as another pass only after this long without it, so one drive past counts once.</span>
+                            <span class="field-hint">The time period until auto-learning can increment its pass count.</span>
                         </div>
                         <div class="field">
                             <label for="learnKeepDays">Keep Learning For</label>
