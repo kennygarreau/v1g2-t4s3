@@ -337,4 +337,9 @@ void loop() {
   }
 
   loopCounter++;
+
+  // Give the CPU back for a tick. Without this loop() never blocks, so every other priority-1
+  // task on core 1 (the 2-minute log save, GPS, the web files install) waits behind it each time
+  // it pauses; flash writes, which pause every few ms, ran up to 8x slower and stalled for seconds.
+  vTaskDelay(1);
 }
