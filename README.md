@@ -28,7 +28,6 @@ Here's what's done in the current release:
 
 Here's the TODO as of Apr 2025: (in descending order of priority)
 - Extend logging support
-- Implement lockouts (manual and automatic)
 - Timezone support for auto-brightness (sunrise/sunset)
 
 If you have suggestions or requests, please ping me on the [rdforum valentine one](https://www.rdforum.org/threads/136559/) sub on rdforum.
@@ -85,6 +84,22 @@ Web Files Update arrived in 1.9.1. Coming from an earlier version, either flash 
 1. Flash firmware.bin from the Update page and wait for the reboot.
 2. Under Upload Individual File, upload update.html to `/update.html` and update.js to `/update.js` from the release's data folder, then reload the page.
 3. Web Files Update now appears: install web.tar.
+
+2.0 changes how lockouts are stored. Lockouts from 1.9.x are converted on the first boot, but older firmware cannot read the new list or its backups: going back to 1.9.x starts with no lockouts. Download a backup from Lockout Backup on the Update page before upgrading if you might go back.
+
+# Lockouts
+
+A lockout mutes an alert from a known false source, such as a door opener or a speed sign, in one place: the same band, within the Frequency Match Window, and within the Lockout Radius. Lockouts need GPS. A locked-out alert is muted and, with Color Locked-Out Alerts on, shown in the Lockout Color. The display keeps up to 2000; Lockout Backup on the Update page saves and restores them.
+
+**Manual lockouts.** Long-press an alert on the display to lock it out where you are. The display follows the alert until it ends and moves the lockout to where it was strongest. Manual lockouts stay until you delete them.
+
+**Auto lockouts** (Lockouts page, Lockout Settings, Auto Lockouts; turn on *Enable Auto Lockouts*):
+
+- **Learning.** A source heard in the same place on separate passes, at least *Learning Time* apart, becomes an auto lockout after *Passes to Learn* passes. Until then it is listed as *Learning* (tick *Show learning*) and does not mute. X and K only, never Ka or laser, and only above 5 mph. A source still learning that is not heard again within *Keep Learning For* (7 to 90 days, default 30) is dropped.
+- **Forgetting.** Driving through an auto lockout without hearing it is a quiet pass (moving, with GPS and the V1 connected, coming within half the radius). After *Quiet Passes to Forget* quiet passes in a row, at least Learning Time apart, it is deleted; hearing it again starts the count over. An auto lockout not heard for *Inactive Time* is deleted even if you never drive past it.
+- **Keep** on the Lockouts page turns an auto lockout into a manual one, which is never forgotten.
+
+The *5 minutes* Learning Time is for trying it out; a few hours keeps one trip past a source from counting twice.
 
 # Picking a case
 

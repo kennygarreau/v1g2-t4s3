@@ -7,7 +7,7 @@
 #include "wifi.h"
 #include <vector>
 
-#define FIRMWARE_VERSION "1.9.1"
+#define FIRMWARE_VERSION "2.0.0"
 #define BAUD_RATE 9600
 #define FULLY_CHARGED_VOLTAGE 4124
 #define EMPTY_VOLTAGE 3100
@@ -57,6 +57,13 @@ struct LockoutEntry {
     bool active; // 0: inactive, 1: active
     bool entryType; // 0: auto 1: manual
     uint8_t band;   // Band (v1_packet.h): BAND_X, BAND_K, BAND_KA or BAND_LASER
+
+    // Lockout file version 2 (version 1 records end above, and are read with these zero).
+    // Auto lockouts: passes through the lockout without hearing it, since it was last heard,
+    // and when the last of them was counted.
+    uint8_t quietPasses;
+    uint8_t reserved[3];
+    uint32_t quietTime;
 };
 
 /**
@@ -88,12 +95,14 @@ struct LogEntry {
 struct lockoutSettings {
     bool enable;
     int minThreshold;
-    int learningTime;
+    int learnMinutes;   // auto lockouts: a new sighting counts as another pass only after this gap (LOCKOUT_LEARN_MINUTES)
+    int learnKeepDays;  // auto lockouts: sources still learning that are not heard this long are dropped (LOCKOUT_LEARN_KEEP_DAYS)
     int requiredAlerts;
     int radius;
     bool setLockoutColor;
     uint32_t lockoutColor;
-    int inactiveTime;
+    int inactiveTime;   // months: auto lockouts not heard this long are forgotten
+    int forgetPasses;   // auto lockouts: quiet passes in a row that forget one
     uint8_t bands;  // LOCKOUT_BAND_* bits (lockouts.h): bands that may be locked out
     int freqTolerance;  // MHz either side of a lockout's frequency that still matches (radar bands)
 };

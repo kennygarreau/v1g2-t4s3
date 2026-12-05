@@ -243,6 +243,7 @@ void serveCachedStaticFile(AsyncWebServer &server, const char *path, const char 
 void checkReboot() {
     if (isRebootPending && millis() - rebootTime >= 3000) {
         Serial.println("Rebooting...");
+        flushLockouts();  // unsaved lockout changes
         show_popup("Rebooting...");
         ui_tick();
         lv_task_handler();
@@ -1058,6 +1059,7 @@ void setupWebServer()
                     case LockoutField::FREQUENCY:   sectionObj[lockoutFieldNames[i]] = lockout.frequency; break;
                 }
             }
+            sectionObj["quiet"] = lockout.quietPasses;  // auto lockouts: passes without hearing it
         }
     
         String response;
@@ -1195,11 +1197,13 @@ void setupWebServer()
         jsonDoc["autoLockoutsEnabled"] = autoLockoutSettings.enable;
         jsonDoc["lockoutRadius"] = autoLockoutSettings.radius;
         jsonDoc["lockoutThreshold"] = autoLockoutSettings.minThreshold;
-        jsonDoc["lockoutLearnTime"] = autoLockoutSettings.learningTime;
+        jsonDoc["lockoutLearnMinutes"] = autoLockoutSettings.learnMinutes;
+        jsonDoc["learnKeepDays"] = autoLockoutSettings.learnKeepDays;
         jsonDoc["lockoutColor"] = autoLockoutSettings.lockoutColor;
         jsonDoc["setLockoutColor"] = autoLockoutSettings.setLockoutColor;
         jsonDoc["requiredAlertCount"] = autoLockoutSettings.requiredAlerts;
         jsonDoc["inactiveTime"] = autoLockoutSettings.inactiveTime;
+        jsonDoc["quietPassesToForget"] = autoLockoutSettings.forgetPasses;
         jsonDoc["lockoutBands"] = autoLockoutSettings.bands;
         jsonDoc["lockoutFreqTolerance"] = autoLockoutSettings.freqTolerance;
 
@@ -1435,14 +1439,34 @@ void setupWebServer()
             }
             if (intInRange("requiredAlertCount", 2, 10, autoLockoutSettings.requiredAlerts))
                 preferences.putInt("requiredAlerts", autoLockoutSettings.requiredAlerts);
-            if (intInRange("lockoutLearnTime", 1, 168, autoLockoutSettings.learningTime))   // hours
-                preferences.putInt("learningTime", autoLockoutSettings.learningTime);
+            if (doc.containsKey("lockoutLearnMinutes")) {
+                int minutes = doc["lockoutLearnMinutes"] | -1;
+                if (isLockoutLearnMinutes(minutes)) {
+                    autoLockoutSettings.learnMinutes = minutes;
+                    preferences.putInt("learnMinutes", minutes);
+                    Serial.printf("lockoutLearnMinutes: %d\n", minutes);
+                } else {
+                    rejected += rejected.isEmpty() ? "lockoutLearnMinutes" : ", lockoutLearnMinutes";
+                }
+            }
+            if (doc.containsKey("learnKeepDays")) {
+                int days = doc["learnKeepDays"] | -1;
+                if (isLockoutLearnKeepDays(days)) {
+                    autoLockoutSettings.learnKeepDays = days;
+                    preferences.putInt("learnKeepDays", days);
+                    Serial.printf("learnKeepDays: %d\n", days);
+                } else {
+                    rejected += rejected.isEmpty() ? "learnKeepDays" : ", learnKeepDays";
+                }
+            }
             if (intInRange("lockoutThreshold", 1, 8, autoLockoutSettings.minThreshold))     // signal bars
                 preferences.putInt("minThreshold", autoLockoutSettings.minThreshold);
             if (intInRange("lockoutRadius", 100, 2000, autoLockoutSettings.radius))         // metres
                 preferences.putInt("lockoutRadius", autoLockoutSettings.radius);
             if (intInRange("inactiveTime", 1, 12, autoLockoutSettings.inactiveTime))        // months
                 preferences.putInt("inactiveTime", autoLockoutSettings.inactiveTime);
+            if (intInRange("quietPassesToForget", 2, 5, autoLockoutSettings.forgetPasses))
+                preferences.putInt("forgetPasses", autoLockoutSettings.forgetPasses);
             if (doc.containsKey("lockoutFreqTolerance")) {
                 int mhz = doc["lockoutFreqTolerance"] | -1;
                 if (isLockoutFreqTolerance(mhz)) {
@@ -1499,6 +1523,30 @@ void setupWebServer()
     lockoutDeleteHandler->setMethod(HTTP_POST);
     lockoutDeleteHandler->setMaxContentLength(256);
     server.addHandler(lockoutDeleteHandler);
+
+    // Keep an auto lockout as a manual one (never forgotten): {id, ts} as for delete.
+    auto *lockoutKeepHandler = new AsyncCallbackJsonWebHandler("/lockouts/keep",
+        [](AsyncWebServerRequest *request, JsonVariant &json) {
+            JsonObject doc = json.as<JsonObject>();
+            if (doc.isNull() || !doc["id"].is<unsigned int>() || !doc["ts"].is<unsigned long>()) {
+                request->send(400, "application/json", "{\"error\": \"Expected {id, ts}\"}");
+                return;
+            }
+            switch (keepLockout(doc["id"].as<unsigned int>(), doc["ts"].as<uint32_t>())) {
+                case KeepLockoutResult::Kept:
+                    request->send(200, "application/json", "{\"message\": \"Kept as a manual lockout\"}");
+                    break;
+                case KeepLockoutResult::NotFound:
+                    request->send(404, "application/json", "{\"error\": \"Lockout not found; reload the page\"}");
+                    break;
+                case KeepLockoutResult::NotAuto:
+                    request->send(409, "application/json", "{\"error\": \"Only a learned auto lockout can be kept\"}");
+                    break;
+            }
+    });
+    lockoutKeepHandler->setMethod(HTTP_POST);
+    lockoutKeepHandler->setMaxContentLength(256);
+    server.addHandler(lockoutKeepHandler);
 
     // Update page: back up and restore the lockout list. Not under /lockouts/: the GET route
     // for /lockouts also answers /lockouts/<anything>.
