@@ -97,11 +97,10 @@ void getDeviceStats() {
     stats.heapFrag = (stats.freeHeap > 0) ? (100 - (largestBlock * 100 / stats.freeHeap)) : 0;
 }
 
-bool flushLogsToDisk(JsonDocument& doc, size_t *flushedCount = nullptr) {
-    // One flush at a time: the 2-minute timer and the Logs page button append to the same file.
+bool flushLogsToDisk(JsonDocument& doc) {
+    // One flush at a time: only the 2-minute timer calls this today, but it is cheap insurance.
     static std::mutex flushMutex;
     std::lock_guard<std::mutex> flushLock(flushMutex);
-    if (flushedCount) *flushedCount = 0;
 
     // Take the entries out under the lock and write them without it, so a slow flash
     // write never holds up alert handling. Anything not written goes back in front.
@@ -158,7 +157,6 @@ bool flushLogsToDisk(JsonDocument& doc, size_t *flushedCount = nullptr) {
     pruneOldLogFiles(pending.back().timestamp / 86400);  // the newest entry's day is "today"
     
     Serial.printf("Flushed %d entries to %s\n", written, filename.c_str());
-    if (flushedCount) *flushedCount = written;
     return true;
 }
 
@@ -253,27 +251,16 @@ void checkReboot() {
     }
 }
 
-uint32_t hexToUint32(const String &hex) {
+// "#rrggbb" or "rrggbb" to 0xRRGGBB. False for anything else, so callers keep the old color
+// instead of storing black.
+bool parseHexColor(const String &hex, uint32_t &color) {
     String cleanHex = hex.startsWith("#") ? hex.substring(1) : hex;
-
-    if (cleanHex.length() != 6) {
-        Serial.println("Error: Invalid hex length");
-        return 0;
-    }
-
+    if (cleanHex.length() != 6) return false;
     for (char c : cleanHex) {
-        if (!isxdigit(c)) {
-            Serial.println("Error: Invalid hex character");
-            return 0;
-        }
+        if (!isxdigit((unsigned char)c)) return false;
     }
-
-    uint32_t colorValue = strtoul(cleanHex.c_str(), nullptr, 16);
-    // Debugging output to verify the conversion
-    // Serial.print("Converted value: ");
-    // Serial.println(colorValue, HEX);
-
-    return colorValue;
+    color = strtoul(cleanHex.c_str(), nullptr, 16);
+    return true;
 }
 
 int countEntriesInFile(const String& filename) {
@@ -421,7 +408,7 @@ static void handleRestoreChunk(AsyncWebServerRequest *request, const String &fil
     }
     if (restoreOwner != request || !restoreError.isEmpty()) return;
     if (restoreData.size() + len > lockoutBackupMaxBytes()) {
-        restoreError = "The file is too large to be a lockout backup";
+        restoreError = "The file is too large: a backup holds at most " + String(LOCKOUT_MAX) + " lockouts";
         restoreData.clear();
         return;
     }
@@ -515,24 +502,6 @@ void setupLogRoutes() {
         request->send(200, "application/json", response);
     });
 
-    // Logs page "Flush" button: save the in-memory buffer now instead of at the next 2-minute flush.
-    server.on("/api/flush", HTTP_POST, [](AsyncWebServerRequest *request) {
-        JsonDocument entryDoc;
-        size_t flushed = 0;
-        bool success = flushLogsToDisk(entryDoc, &flushed);
-
-        JsonDocument doc;
-        doc["success"] = success;
-        doc["flushed"] = flushed;
-        doc["message"] = !success ? "Flush failed; the entries are still in the buffer"
-                       : flushed ? "Saved " + String(flushed) + " entries to the log file"
-                       : String("Nothing to save: the buffer is empty");
-
-        String response;
-        serializeJson(doc, response);
-        request->send(success ? 200 : 500, "application/json", response);
-    });
-
     // How long logs are kept (Logs page). Not under /api/logs/: that GET route takes any name.
     server.on("/api/log-settings", HTTP_GET, [](AsyncWebServerRequest *request) {
         request->send(200, "application/json", "{\"keepDays\":" + String(getLogKeepDays()) + "}");
@@ -570,24 +539,6 @@ void setupLogRoutes() {
         } else {
             request->send(404, "text/plain", "File not found");
         }
-    });
-
-    server.on("/api/buffer/clear", HTTP_POST, [](AsyncWebServerRequest *request) {
-        size_t clearedCount;
-        {
-            std::lock_guard<std::mutex> lock(logHistoryMutex);
-            clearedCount = logHistory.size();
-            logHistory.clear();
-        }
-        
-        JsonDocument doc;
-        doc["success"] = true;
-        doc["cleared"] = clearedCount;
-        doc["message"] = String("Cleared ") + clearedCount + " entries from buffer";
-        
-        String response;
-        serializeJson(doc, response);
-        request->send(200, "application/json", response);
     });
 
     server.on("/api/buffer", HTTP_GET, [](AsyncWebServerRequest *request) {
@@ -1181,12 +1132,9 @@ void setupWebServer()
                 }
             }
             if (doc.containsKey("lockoutColor")) {
-                // "#rrggbb" only: hexToUint32 turns anything else into black.
-                String color = doc["lockoutColor"].as<String>();
-                bool valid = color.length() == 7 && color[0] == '#';
-                for (int i = 1; valid && i < 7; i++) valid = isxdigit((unsigned char)color[i]);
-                if (valid) {
-                    autoLockoutSettings.lockoutColor = hexToUint32(color);
+                uint32_t color;
+                if (parseHexColor(doc["lockoutColor"].as<String>(), color)) {
+                    autoLockoutSettings.lockoutColor = color;
                     preferences.putUInt("lockoutColor", autoLockoutSettings.lockoutColor);
                 } else {
                     rejected += rejected.isEmpty() ? "lockoutColor" : ", lockoutColor";
@@ -1377,9 +1325,14 @@ void setupWebServer()
                 isRebootPending = true;
             }
             if (doc.containsKey("textColor")) {
-                settings.textColor = hexToUint32(doc["textColor"].as<String>());
-                Serial.println("textColor: " + String(settings.textColor));
-                preferences.putUInt("textColor", settings.textColor);
+                uint32_t color;
+                if (parseHexColor(doc["textColor"].as<String>(), color)) {
+                    settings.textColor = color;
+                    Serial.println("textColor: " + String(settings.textColor));
+                    preferences.putUInt("textColor", settings.textColor);
+                } else {
+                    Serial.println("textColor ignored: not #rrggbb");
+                }
             }
             if (doc.containsKey("useDefaultV1Mode")) {
                 settings.useDefaultV1Mode = doc["useDefaultV1Mode"].as<bool>();
