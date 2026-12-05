@@ -203,8 +203,6 @@ void slider_brightness_event_handler(lv_event_t * e) {
     int brightness_value = lv_slider_get_value(slider);
 
     set_var_brightness(brightness_value);
-
-    lv_indev_reset(lv_indev_get_act(), slider);
 }
 
 void delete_popup(lv_event_t * e) {
