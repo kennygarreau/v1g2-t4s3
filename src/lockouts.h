@@ -21,6 +21,15 @@ constexpr int LOCKOUT_FREQ_TOLERANCES[] = {5, 10, 15, 20};
 constexpr int LOCKOUT_FREQ_TOLERANCE_DEFAULT = 10;
 bool isLockoutFreqTolerance(int mhz);  // one of LOCKOUT_FREQ_TOLERANCES
 
+// Auto lockouts. Bands that are ever learned: never Ka or laser, which are far more likely to be
+// police, whatever lockoutSettings.bands allows for manual lockouts.
+constexpr uint8_t LOCKOUT_LEARN_BANDS = LOCKOUT_BAND_X | LOCKOUT_BAND_K;
+// Learning Time: the gap after which seeing a source again counts as another pass. 5 minutes is
+// for trying it out.
+constexpr int LOCKOUT_LEARN_MINUTES[] = {5, 60, 120, 240, 480, 720, 1440};
+constexpr int LOCKOUT_LEARN_MINUTES_DEFAULT = 120;
+bool isLockoutLearnMinutes(int minutes);  // one of LOCKOUT_LEARN_MINUTES
+
 // The bit for a Band (v1_packet.h); 0 for bands that are never locked out (Ku, none).
 uint8_t lockoutBandBit(uint8_t band);
 const char *lockoutBandName(uint8_t band);
@@ -40,6 +49,16 @@ enum class AddLockoutResult { Added, ListFull };
 // Add a lockout; it is saved in the background a moment later. ListFull: LOCKOUT_MAX reached,
 // nothing added.
 AddLockoutResult addLockout(const LockoutEntry &entry);
+
+// Auto lockouts: learning. Each alert that is not locked out, with a GPS fix (BLE task). An alert
+// first seen somewhere becomes a candidate: a record with active false and entryType auto, which
+// does not mute; counter holds its passes. Seen again in the same place (radius, frequency
+// window) after at least Learning Time without it, it counts another pass; after Required Alerts
+// passes it becomes an active auto lockout. Only X and K, only above 5 mph (8 km/h), and only
+// while auto lockouts are enabled. Candidates not seen for 7 days are dropped.
+struct LockoutFix;  // below
+void learnLockoutHit(uint8_t band, uint16_t freqMhz, uint8_t strength, int direction,
+                     const LockoutFix &fix, uint32_t gpsTime);
 
 // Save now if there are unsaved changes; call before a planned restart.
 void flushLockouts();

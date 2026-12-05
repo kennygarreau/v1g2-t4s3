@@ -270,7 +270,7 @@ const LOCKOUT_SETTING_FIELDS = {
     enableLockouts:  { key: 'autoLockoutsEnabled', type: 'bool' },
     setLockoutColor: { key: 'setLockoutColor',     type: 'bool' },
     minBarThreshold: { key: 'lockoutThreshold',    type: 'int' },
-    learningTime:    { key: 'lockoutLearnTime',    type: 'int' },
+    learnMinutes:    { key: 'lockoutLearnMinutes', type: 'int' },
     inactiveTime:    { key: 'inactiveTime',        type: 'int' },
     requiredAlerts:  { key: 'requiredAlertCount',  type: 'int' },
     radius:          { key: 'lockoutRadius',       type: 'int' },
@@ -317,7 +317,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const body = {};
         for (const [id, { key, type }] of Object.entries(LOCKOUT_SETTING_FIELDS)) {
             const select = document.getElementById(id);
-            if (!select) continue;
+            if (!select || select.disabled) continue;
             body[key] = type === 'bool' ? select.value === 'true' : parseInt(select.value, 10);
         }
         body.lockoutBands = bandBoxes.reduce((bits, box) => box.checked ? bits | Number(box.dataset.bit) : bits, 0);

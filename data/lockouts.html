@@ -102,41 +102,43 @@
                     </div>
                 </div>
 
-                <!-- Saved with the form but not used yet: auto-learning comes in a later update. -->
-                <fieldset class="form-later" disabled>
-                    <legend>Auto Lockouts &middot; coming in a later update</legend>
+                <fieldset class="form-section">
+                    <legend>Auto Lockouts</legend>
+                    <p class="form-note">The display learns sources it hears in the same place on separate trips, and locks them out by itself. X and K only (within the bands above); never Ka or laser. Sources still being learned do not mute.</p>
                     <div class="form-grid">
                         <div class="field">
                             <label for="enableLockouts">Enable Auto Lockouts</label>
                             <select id="enableLockouts" name="enableLockouts">
-                                <option value="true">Yes</option>
                                 <option value="false">No</option>
+                                <option value="true">Yes</option>
                             </select>
                         </div>
                         <div class="field">
-                            <label for="requiredAlerts">Required Alerts</label>
+                            <label for="requiredAlerts">Passes to Learn</label>
                             <select id="requiredAlerts" name="requiredAlerts">
                                 <option value="2">2</option>
                                 <option value="3">3</option>
                                 <option value="4">4</option>
                                 <option value="5">5</option>
                             </select>
+                            <span class="field-hint">How many separate passes a source needs before it is locked out.</span>
                         </div>
                         <div class="field">
-                            <label for="learningTime">Learning Time (hours)</label>
-                            <select id="learningTime" name="learningTime">
-                                <option value="2">2</option>
-                                <option value="4">4</option>
-                                <option value="6">6</option>
-                                <option value="8">8</option>
-                                <option value="12">12</option>
-                                <option value="24">24</option>
-                                <option value="48">48</option>
+                            <label for="learnMinutes">Learning Time</label>
+                            <select id="learnMinutes" name="learnMinutes">
+                                <option value="5">5 minutes (for testing)</option>
+                                <option value="60">1 hour</option>
+                                <option value="120">2 hours</option>
+                                <option value="240">4 hours</option>
+                                <option value="480">8 hours</option>
+                                <option value="720">12 hours</option>
+                                <option value="1440">24 hours</option>
                             </select>
+                            <span class="field-hint">A source heard again counts as another pass only after this long without it, so one drive past counts once.</span>
                         </div>
                         <div class="field">
                             <label for="inactiveTime">Inactive Time (months)</label>
-                            <select id="inactiveTime" name="inactiveTime">
+                            <select id="inactiveTime" name="inactiveTime" disabled>
                                 <option value="1">1</option>
                                 <option value="2">2</option>
                                 <option value="3">3</option>
@@ -144,6 +146,7 @@
                                 <option value="5">5</option>
                                 <option value="6">6</option>
                             </select>
+                            <span class="field-hint">Forgetting sources that are gone comes in the next step.</span>
                         </div>
                     </div>
                 </fieldset>

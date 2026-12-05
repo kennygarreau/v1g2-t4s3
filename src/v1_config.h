@@ -7,7 +7,7 @@
 #include "wifi.h"
 #include <vector>
 
-#define FIRMWARE_VERSION "1.9.1"
+#define FIRMWARE_VERSION "2.0a"
 #define BAUD_RATE 9600
 #define FULLY_CHARGED_VOLTAGE 4124
 #define EMPTY_VOLTAGE 3100
@@ -88,7 +88,7 @@ struct LogEntry {
 struct lockoutSettings {
     bool enable;
     int minThreshold;
-    int learningTime;
+    int learnMinutes;   // auto lockouts: a new sighting counts as another pass only after this gap (LOCKOUT_LEARN_MINUTES)
     int requiredAlerts;
     int radius;
     bool setLockoutColor;

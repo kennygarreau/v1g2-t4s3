@@ -49,7 +49,11 @@ void loadLockoutSettings() {
   preferences.begin("lockoutSettings", false);
   autoLockoutSettings.minThreshold = preferences.getInt("minThreshold", 3);
   autoLockoutSettings.enable = preferences.getBool("enable", false);
-  autoLockoutSettings.learningTime = preferences.getInt("learningTime", 24);
+  // Minutes since auto lockouts were built; the old "learningTime" (hours) key is not used.
+  autoLockoutSettings.learnMinutes = preferences.getInt("learnMinutes", LOCKOUT_LEARN_MINUTES_DEFAULT);
+  if (!isLockoutLearnMinutes(autoLockoutSettings.learnMinutes)) {
+    autoLockoutSettings.learnMinutes = LOCKOUT_LEARN_MINUTES_DEFAULT;
+  }
   autoLockoutSettings.lockoutColor = preferences.getUInt("lockoutColor", 0x9D4EDD); // violet
   autoLockoutSettings.setLockoutColor = preferences.getBool("setLockoutColor", true);
   autoLockoutSettings.requiredAlerts = preferences.getInt("requiredAlerts", 3);

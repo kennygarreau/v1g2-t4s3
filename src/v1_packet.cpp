@@ -534,6 +534,7 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
             }
             tableAlerts.push_back({bnd, bnd == BAND_LASER ? (uint16_t)0 : freqMhz, strength, dir, lockedOut});
             updateLockoutTracking(bnd, bnd == BAND_LASER ? 0 : freqMhz, strength, haveFix ? &fix : nullptr);
+            if (haveFix && !lockedOut) learnLockoutHit(bnd, freqMhz, strength, dir, fix, gpsTime);
             alertTotal++;
             if (lockedOut) alertsLockedOut++;
         }

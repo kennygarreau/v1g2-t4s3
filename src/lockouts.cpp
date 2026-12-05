@@ -47,6 +47,13 @@ uint8_t lockoutBandBit(uint8_t band) {
     }
 }
 
+bool isLockoutLearnMinutes(int minutes) {
+    for (int choice : LOCKOUT_LEARN_MINUTES) {
+        if (minutes == choice) return true;
+    }
+    return false;
+}
+
 bool isLockoutFreqTolerance(int mhz) {
     for (int choice : LOCKOUT_FREQ_TOLERANCES) {
         if (mhz == choice) return true;
@@ -130,9 +137,16 @@ static void saveNow() {
     if (!saveLockouts()) markChanged(false);  // try again later
 }
 
+static void dropStaleCandidates();
+
 static void lockoutSaveTask(void *) {
+    uint32_t lastSweepMs = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(500));
+        if (millis() - lastSweepMs >= 10 * 60000) {
+            lastSweepMs = millis();
+            dropStaleCandidates();
+        }
         const uint32_t since = changedSinceMs;
         if (!since) continue;
         const uint32_t now = millis();
@@ -209,21 +223,151 @@ static double distanceMeters(double lat1, double lon1, double lat2, double lon2)
     return 2 * R * atan2(sqrt(a), sqrt(1 - a));
 }
 
+// Is a lockout within radiusMeters of a position? A quick box test first (degrees of latitude and
+// longitude the radius spans there), then the exact distance.
+struct LockoutArea {
+    double latitude, longitude, latSpan, lonSpan;
+    int radiusMeters;
+    LockoutArea(double lat, double lon, int radius) : latitude(lat), longitude(lon), radiusMeters(radius) {
+        latSpan = radius / 111320.0;
+        const double cosLat = cos(lat * M_PI / 180.0);
+        lonSpan = cosLat > 0.01 ? latSpan / cosLat : 360.0;
+    }
+    bool contains(const LockoutEntry &l) const {
+        if (fabs(l.latitude - latitude) > latSpan || fabs(l.longitude - longitude) > lonSpan) return false;
+        return distanceMeters(latitude, longitude, l.latitude, l.longitude) <= radiusMeters;
+    }
+};
+
 bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqMhz,
                  int radiusMeters, int toleranceMhz) {
-    // Quick box test before the exact distance: degrees of latitude and longitude the radius spans here.
-    const double latSpan = radiusMeters / 111320.0;
-    const double cosLat = cos(latitude * M_PI / 180.0);
-    const double lonSpan = cosLat > 0.01 ? latSpan / cosLat : 360.0;
-
+    const LockoutArea area(latitude, longitude, radiusMeters);
     std::lock_guard<std::mutex> lock(lockoutsMutex);
     for (const LockoutEntry &lockout : lockouts) {
         if (!lockout.active || lockout.band != band) continue;
         if (band != BAND_LASER && abs(lockout.frequency - (int)freqMhz) > toleranceMhz) continue;
-        if (fabs(lockout.latitude - latitude) > latSpan || fabs(lockout.longitude - longitude) > lonSpan) continue;
-        if (distanceMeters(latitude, longitude, lockout.latitude, lockout.longitude) <= radiusMeters) return true;
+        if (area.contains(lockout)) return true;
     }
     return false;
+}
+
+// ---- Auto lockouts: learning ----
+
+static const int32_t SAME_PASS_SECONDS = 60;            // seen this recently: still the same pass
+static const uint32_t CANDIDATE_KEEP_SECONDS = 7 * 86400;  // candidates not seen this long are dropped
+
+static bool isCandidate(const LockoutEntry &l) { return !l.active && !l.entryType; }
+
+// lockoutsMutex held. Make room for a new candidate by dropping the one seen longest ago.
+static bool dropOldestCandidate() {
+    auto oldest = lockouts.end();
+    for (auto it = lockouts.begin(); it != lockouts.end(); ++it) {
+        if (isCandidate(*it) && (oldest == lockouts.end() || it->lastSeen < oldest->lastSeen)) oldest = it;
+    }
+    if (oldest == lockouts.end()) return false;
+    lockouts.erase(oldest);
+    return true;
+}
+
+void learnLockoutHit(uint8_t band, uint16_t freqMhz, uint8_t strength, int direction,
+                     const LockoutFix &fix, uint32_t gpsTime) {
+    const lockoutSettings &cfg = autoLockoutSettings;
+    if (!cfg.enable || !gpsTime) return;
+    if (!(lockoutBandBit(band) & cfg.bands & LOCKOUT_LEARN_BANDS)) return;
+    if (fix.speed < (settings.unitSystem == IMPERIAL ? 5 : 8)) return;  // stopped: not a pass
+
+    const int32_t gapSeconds = cfg.learnMinutes * 60;
+    const LockoutArea area(fix.latitude, fix.longitude, cfg.radius);
+    LockoutEntry created = {};
+    bool isNew = false, counted = false, learned = false;
+    int passes = 0;
+    {
+        std::lock_guard<std::mutex> lock(lockoutsMutex);
+        LockoutEntry *match = nullptr;
+        for (LockoutEntry &l : lockouts) {
+            if (!isCandidate(l) || l.band != band || abs(l.frequency - (int)freqMhz) > cfg.freqTolerance) continue;
+            // Still the same pass if it was seen a moment ago, wherever: a strong source is heard
+            // well beyond the radius, and must not start a second candidate on the way past.
+            const int32_t since = (int32_t)(gpsTime - l.lastSeen);
+            if (since < SAME_PASS_SECONDS || area.contains(l)) {
+                match = &l;
+                break;
+            }
+        }
+        if (match) {
+            const int32_t since = (int32_t)(gpsTime - match->lastSeen);
+            if (since >= gapSeconds) {
+                counted = true;
+                if (match->counter < 255) match->counter++;
+                if (match->counter >= cfg.requiredAlerts) {
+                    match->active = true;  // an auto lockout now
+                    learned = true;
+                }
+            }
+            if (since > 0) match->lastSeen = gpsTime;
+            passes = match->counter;
+            created = *match;
+        } else if (lockouts.size() < LOCKOUT_MAX || dropOldestCandidate()) {
+            created.latitude = fix.latitude;
+            created.longitude = fix.longitude;
+            created.timestamp = gpsTime;
+            created.lastSeen = gpsTime;
+            created.speed = fix.speed;
+            created.course = fix.course;
+            created.strength = strength;
+            created.direction = direction;
+            created.frequency = freqMhz;
+            created.counter = 1;
+            created.active = false;
+            created.entryType = false;  // auto
+            created.band = band;
+            lockouts.push_back(created);
+            isNew = true;
+            passes = 1;
+        } else {
+            return;  // full of manual and auto lockouts
+        }
+    }
+
+    if (isNew) {
+        trackNewLockout(created);  // moved to where it is strongest once the alert ends
+        Serial.printf("Lockouts: learning %s %u MHz (pass 1 of %d)\n",
+                      lockoutBandName(band), freqMhz, cfg.requiredAlerts);
+    } else if (learned) {
+        Serial.printf("Lockouts: learned %s %d MHz after %d passes: now an auto lockout\n",
+                      lockoutBandName(band), created.frequency, passes);
+    } else if (counted) {
+        Serial.printf("Lockouts: learning %s %d MHz (pass %d of %d)\n",
+                      lockoutBandName(band), created.frequency, passes, cfg.requiredAlerts);
+    }
+    // Only new passes need saving soon; lastSeen alone can wait for the next save.
+    markChanged(isNew || counted);
+}
+
+// From the save task, every few minutes: drop candidates not seen for CANDIDATE_KEEP_SECONDS.
+static void dropStaleCandidates() {
+    uint32_t now = 0;
+    if (gpsAvailable && xSemaphoreTake(gpsDataMutex, pdMS_TO_TICKS(50))) {
+        now = gpsData.rawTime;
+        xSemaphoreGive(gpsDataMutex);
+    }
+    if (!now) return;  // no GPS time to compare with
+    size_t dropped = 0;
+    {
+        std::lock_guard<std::mutex> lock(lockoutsMutex);
+        for (auto it = lockouts.begin(); it != lockouts.end();) {
+            if (isCandidate(*it) && (int32_t)(now - it->lastSeen) > (int32_t)CANDIDATE_KEEP_SECONDS) {
+                it = lockouts.erase(it);
+                dropped++;
+            } else {
+                ++it;
+            }
+        }
+    }
+    if (dropped) {
+        Serial.printf("Lockouts: dropped %u candidates not seen for 7 days\n", (unsigned)dropped);
+        markChanged(false);
+    }
 }
 
 // ---- Placing a new manual lockout at the strongest point ----
