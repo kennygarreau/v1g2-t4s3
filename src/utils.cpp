@@ -401,8 +401,25 @@ extern "C" uint8_t get_var_brightness() {
     return value;
 }
 
+static bool brightnessSavePending = false;
+static unsigned long brightnessChangedAt = 0;
+
+// Applies the brightness now and saves it once the slider has been still
+// for a moment, so a drag costs one flash write instead of dozens
 extern "C" void set_var_brightness(uint8_t value) {
     amoled.setBrightness(value);
+    settings.brightness = value;
+    brightnessSavePending = true;
+    brightnessChangedAt = millis();
+}
+
+void serviceBrightnessSave() {
+    if (!brightnessSavePending || millis() - brightnessChangedAt < BRIGHTNESS_SAVE_DELAY_MS) return;
+    brightnessSavePending = false;
+    preferences.begin("settings", false);
+    preferences.putUInt("brightness", settings.brightness);
+    preferences.end();
+    Serial.printf("Brightness saved: %u\n", settings.brightness);
 }
 
 extern "C" bool get_var_localWifi() {

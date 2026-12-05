@@ -1164,6 +1164,11 @@ void create_screen_settings() {
             lv_obj_set_style_bg_color(obj, lv_color_hex(default_color), LV_PART_INDICATOR | LV_STATE_DEFAULT);
             lv_obj_set_style_bg_color(obj, lv_color_hex(0xffffffff), LV_PART_KNOB | LV_STATE_DEFAULT);
             lv_obj_set_style_bg_color(obj, lv_color_hex(0xffffffff), LV_PART_MAIN | LV_STATE_DEFAULT);
+            // Bigger knob and touch area, and a drag that runs past the end
+            // of the slider doesn't turn into a screen swipe
+            lv_obj_set_style_pad_all(obj, 10, LV_PART_KNOB | LV_STATE_DEFAULT);
+            lv_obj_set_ext_click_area(obj, 24);
+            lv_obj_clear_flag(obj, LV_OBJ_FLAG_GESTURE_BUBBLE);
             lv_obj_add_event_cb(objects.slider_brightness, slider_brightness_event_handler, LV_EVENT_VALUE_CHANGED, NULL);
         }
         {
@@ -1631,6 +1636,14 @@ void create_screen_dispSettings() {
 }
 
 void tick_screen_dispSettings() {
+    // Show the current brightness (saved value, or one set from the web page)
+    {
+        lv_obj_t *slider = objects.slider_brightness;
+        int brightness = get_var_brightness();
+        if (!lv_obj_has_state(slider, LV_STATE_PRESSED) && lv_slider_get_value(slider) != brightness) {
+            lv_slider_set_value(slider, brightness, LV_ANIM_OFF);
+        }
+    }
     // Populate unit of speed drop-down
     {
         bool useImperial = get_var_useImperial();
