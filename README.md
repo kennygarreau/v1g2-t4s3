@@ -69,7 +69,22 @@ With esptool, the offsets are:
 esptool.py --chip esp32s3 -p <PORT> -b 921600 write_flash 0x0 bootloader.bin 0x8000 partitions.bin 0x10000 firmware.bin 0x7F0000 littlefs.bin
 ```
 
-Your settings are stored separately and survive a reflash. Flashing littlefs.bin replaces the web UI files **and erases saved lockouts and logs**. If you only need a firmware update, flash firmware.bin alone.
+Your settings are stored separately and survive a reflash. Flashing littlefs.bin replaces the web UI files **and erases saved lockouts and logs**, so use it for a first install or a repair.
+
+## Updating
+
+Once the display is installed, update it from its Update page, which keeps your settings, lockouts and logs:
+
+1. **Firmware Update:** firmware.bin. The display reboots.
+2. **Web Files Update:** web.tar. It replaces the web pages only; no reboot.
+
+A release lists which of the two it needs. To build web.tar yourself: `pio run -e t4s3 -t webbundle` (it is written to `.pio/build/t4s3/web.tar`).
+
+Web Files Update arrived in 1.9.1. Coming from an earlier version, either flash firmware.bin and littlefs.bin once (this erases lockouts and logs), or keep them:
+
+1. Flash firmware.bin from the Update page and wait for the reboot.
+2. Under Upload Individual File, upload update.html to `/update.html` and update.js to `/update.js` from the release's data folder, then reload the page.
+3. Web Files Update now appears: install web.tar.
 
 # Picking a case
 
