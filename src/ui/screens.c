@@ -1299,6 +1299,15 @@ void create_screen_settings() {
 }
 
 void tick_screen_settings() {
+    // Show the current brightness (saved value, or one set from the web page).
+    // The slider is on this screen, and a screen's tick runs only while it is shown.
+    {
+        lv_obj_t *slider = objects.slider_brightness;
+        int brightness = get_var_brightness();
+        if (!lv_obj_has_state(slider, LV_STATE_PRESSED) && lv_slider_get_value(slider) != brightness) {
+            lv_slider_set_value(slider, brightness, LV_ANIM_OFF);
+        }
+    }
     bool wifi_enabled = get_var_wifiEnabled();
     bool local_wifi_enabled = get_var_localWifi();
     // WiFi SSID
@@ -1636,14 +1645,6 @@ void create_screen_dispSettings() {
 }
 
 void tick_screen_dispSettings() {
-    // Show the current brightness (saved value, or one set from the web page)
-    {
-        lv_obj_t *slider = objects.slider_brightness;
-        int brightness = get_var_brightness();
-        if (!lv_obj_has_state(slider, LV_STATE_PRESSED) && lv_slider_get_value(slider) != brightness) {
-            lv_slider_set_value(slider, brightness, LV_ANIM_OFF);
-        }
-    }
     // Populate unit of speed drop-down
     {
         bool useImperial = get_var_useImperial();
