@@ -29,6 +29,11 @@ constexpr uint8_t LOCKOUT_LEARN_BANDS = LOCKOUT_BAND_X | LOCKOUT_BAND_K;
 constexpr int LOCKOUT_LEARN_MINUTES[] = {5, 60, 120, 240, 480, 720, 1440};
 constexpr int LOCKOUT_LEARN_MINUTES_DEFAULT = 120;
 bool isLockoutLearnMinutes(int minutes);  // one of LOCKOUT_LEARN_MINUTES
+// Keep Learning For: a source still being learned that is not heard again for this many days is
+// dropped (and starts over if it comes back).
+constexpr int LOCKOUT_LEARN_KEEP_DAYS[] = {7, 30, 60, 90};
+constexpr int LOCKOUT_LEARN_KEEP_DAYS_DEFAULT = 30;
+bool isLockoutLearnKeepDays(int days);  // one of LOCKOUT_LEARN_KEEP_DAYS
 
 // The bit for a Band (v1_packet.h); 0 for bands that are never locked out (Ku, none).
 uint8_t lockoutBandBit(uint8_t band);
@@ -55,7 +60,7 @@ AddLockoutResult addLockout(const LockoutEntry &entry);
 // does not mute; counter holds its passes. Seen again in the same place (radius, frequency
 // window) after at least Learning Time without it, it counts another pass; after Required Alerts
 // passes it becomes an active auto lockout. Only X and K, only above 5 mph (8 km/h), and only
-// while auto lockouts are enabled. Candidates not seen for 7 days are dropped.
+// while auto lockouts are enabled. Candidates not seen for Keep Learning For (days) are dropped.
 struct LockoutFix;  // below
 void learnLockoutHit(uint8_t band, uint16_t freqMhz, uint8_t strength, int direction,
                      const LockoutFix &fix, uint32_t gpsTime);

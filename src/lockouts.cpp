@@ -70,6 +70,13 @@ uint8_t lockoutBandBit(uint8_t band) {
     }
 }
 
+bool isLockoutLearnKeepDays(int days) {
+    for (int choice : LOCKOUT_LEARN_KEEP_DAYS) {
+        if (days == choice) return true;
+    }
+    return false;
+}
+
 bool isLockoutLearnMinutes(int minutes) {
     for (int choice : LOCKOUT_LEARN_MINUTES) {
         if (minutes == choice) return true;
@@ -323,7 +330,6 @@ bool isLockedOut(double latitude, double longitude, uint8_t band, uint16_t freqM
 // ---- Auto lockouts: learning ----
 
 static const int32_t SAME_PASS_SECONDS = 60;            // seen this recently: still the same pass
-static const uint32_t CANDIDATE_KEEP_SECONDS = 7 * 86400;  // candidates not seen this long are dropped
 
 static bool isCandidate(const LockoutEntry &l) { return !l.active && !l.entryType; }
 
@@ -413,7 +419,7 @@ void learnLockoutHit(uint8_t band, uint16_t freqMhz, uint8_t strength, int direc
     markChanged(isNew || counted);
 }
 
-// From the save task, every few minutes: drop candidates not seen for CANDIDATE_KEEP_SECONDS,
+// From the save task, every few minutes: drop candidates not seen for Keep Learning For,
 // and (while auto lockouts are enabled) auto lockouts not heard for Inactive Time.
 static const uint32_t SECONDS_PER_MONTH = 30 * 86400;
 static bool dropStaleCandidates() {
@@ -423,6 +429,8 @@ static bool dropStaleCandidates() {
         xSemaphoreGive(gpsDataMutex);
     }
     if (!now) return false;  // no GPS time to compare with
+    const int keepDays = autoLockoutSettings.learnKeepDays;
+    const int32_t candidateKeepSeconds = keepDays * 86400;
     const bool forget = autoLockoutSettings.enable;
     const int32_t inactiveSeconds = autoLockoutSettings.inactiveTime * SECONDS_PER_MONTH;
     size_t dropped = 0, forgotten = 0;
@@ -430,7 +438,7 @@ static bool dropStaleCandidates() {
         std::lock_guard<std::mutex> lock(lockoutsMutex);
         for (auto it = lockouts.begin(); it != lockouts.end();) {
             const int32_t unseen = (int32_t)(now - it->lastSeen);
-            if (isCandidate(*it) && unseen > (int32_t)CANDIDATE_KEEP_SECONDS) {
+            if (isCandidate(*it) && unseen > candidateKeepSeconds) {
                 it = lockouts.erase(it);
                 dropped++;
             } else if (forget && it->active && !it->entryType && unseen > inactiveSeconds) {
@@ -443,7 +451,7 @@ static bool dropStaleCandidates() {
             }
         }
     }
-    if (dropped) Serial.printf("Lockouts: dropped %u candidates not seen for 7 days\n", (unsigned)dropped);
+    if (dropped) Serial.printf("Lockouts: dropped %u candidates not seen for %d days\n", (unsigned)dropped, keepDays);
     if (dropped || forgotten) markChanged(false);
     return true;
 }

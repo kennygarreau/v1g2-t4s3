@@ -96,6 +96,7 @@ struct lockoutSettings {
     bool enable;
     int minThreshold;
     int learnMinutes;   // auto lockouts: a new sighting counts as another pass only after this gap (LOCKOUT_LEARN_MINUTES)
+    int learnKeepDays;  // auto lockouts: sources still learning that are not heard this long are dropped (LOCKOUT_LEARN_KEEP_DAYS)
     int requiredAlerts;
     int radius;
     bool setLockoutColor;

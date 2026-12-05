@@ -54,6 +54,10 @@ void loadLockoutSettings() {
   if (!isLockoutLearnMinutes(autoLockoutSettings.learnMinutes)) {
     autoLockoutSettings.learnMinutes = LOCKOUT_LEARN_MINUTES_DEFAULT;
   }
+  autoLockoutSettings.learnKeepDays = preferences.getInt("learnKeepDays", LOCKOUT_LEARN_KEEP_DAYS_DEFAULT);
+  if (!isLockoutLearnKeepDays(autoLockoutSettings.learnKeepDays)) {
+    autoLockoutSettings.learnKeepDays = LOCKOUT_LEARN_KEEP_DAYS_DEFAULT;
+  }
   autoLockoutSettings.lockoutColor = preferences.getUInt("lockoutColor", 0x9D4EDD); // violet
   autoLockoutSettings.setLockoutColor = preferences.getBool("setLockoutColor", true);
   autoLockoutSettings.requiredAlerts = preferences.getInt("requiredAlerts", 3);

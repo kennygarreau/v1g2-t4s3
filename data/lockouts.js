@@ -334,6 +334,7 @@ const LOCKOUT_SETTING_FIELDS = {
     setLockoutColor: { key: 'setLockoutColor',     type: 'bool' },
     minBarThreshold: { key: 'lockoutThreshold',    type: 'int' },
     learnMinutes:    { key: 'lockoutLearnMinutes', type: 'int' },
+    learnKeepDays:   { key: 'learnKeepDays',       type: 'int' },
     inactiveTime:    { key: 'inactiveTime',        type: 'int' },
     forgetPasses:    { key: 'quietPassesToForget', type: 'int' },
     requiredAlerts:  { key: 'requiredAlertCount',  type: 'int' },

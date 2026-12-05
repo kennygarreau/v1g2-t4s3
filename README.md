@@ -95,7 +95,7 @@ A lockout mutes an alert from a known false source, such as a door opener or a s
 
 **Auto lockouts** (Lockouts page, Lockout Settings, Auto Lockouts; turn on *Enable Auto Lockouts*):
 
-- **Learning.** A source heard in the same place on separate passes, at least *Learning Time* apart, becomes an auto lockout after *Passes to Learn* passes. Until then it is listed as *Learning* (tick *Show learning*) and does not mute. X and K only, never Ka or laser, and only above 5 mph. A source still learning that is not heard for 7 days is dropped.
+- **Learning.** A source heard in the same place on separate passes, at least *Learning Time* apart, becomes an auto lockout after *Passes to Learn* passes. Until then it is listed as *Learning* (tick *Show learning*) and does not mute. X and K only, never Ka or laser, and only above 5 mph. A source still learning that is not heard again within *Keep Learning For* (7 to 90 days, default 30) is dropped.
 - **Forgetting.** Driving through an auto lockout without hearing it is a quiet pass (moving, with GPS and the V1 connected, coming within half the radius). After *Quiet Passes to Forget* quiet passes in a row, at least Learning Time apart, it is deleted; hearing it again starts the count over. An auto lockout not heard for *Inactive Time* is deleted even if you never drive past it.
 - **Keep** on the Lockouts page turns an auto lockout into a manual one, which is never forgotten.
 

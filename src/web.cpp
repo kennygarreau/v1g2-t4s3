@@ -1198,6 +1198,7 @@ void setupWebServer()
         jsonDoc["lockoutRadius"] = autoLockoutSettings.radius;
         jsonDoc["lockoutThreshold"] = autoLockoutSettings.minThreshold;
         jsonDoc["lockoutLearnMinutes"] = autoLockoutSettings.learnMinutes;
+        jsonDoc["learnKeepDays"] = autoLockoutSettings.learnKeepDays;
         jsonDoc["lockoutColor"] = autoLockoutSettings.lockoutColor;
         jsonDoc["setLockoutColor"] = autoLockoutSettings.setLockoutColor;
         jsonDoc["requiredAlertCount"] = autoLockoutSettings.requiredAlerts;
@@ -1446,6 +1447,16 @@ void setupWebServer()
                     Serial.printf("lockoutLearnMinutes: %d\n", minutes);
                 } else {
                     rejected += rejected.isEmpty() ? "lockoutLearnMinutes" : ", lockoutLearnMinutes";
+                }
+            }
+            if (doc.containsKey("learnKeepDays")) {
+                int days = doc["learnKeepDays"] | -1;
+                if (isLockoutLearnKeepDays(days)) {
+                    autoLockoutSettings.learnKeepDays = days;
+                    preferences.putInt("learnKeepDays", days);
+                    Serial.printf("learnKeepDays: %d\n", days);
+                } else {
+                    rejected += rejected.isEmpty() ? "learnKeepDays" : ", learnKeepDays";
                 }
             }
             if (intInRange("lockoutThreshold", 1, 8, autoLockoutSettings.minThreshold))     // signal bars
