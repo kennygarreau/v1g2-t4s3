@@ -52,6 +52,9 @@ async function fetchGpsInfo() {
     if (charts) charts.style.display = status === 'disabled' ? 'none' : '';
     const skyCard = document.getElementById('skyCard');
     if (skyCard) skyCard.style.display = status === 'disabled' ? 'none' : '';
+    const scatterCard = document.getElementById('scatterCard');
+    if (scatterCard) scatterCard.style.display = status === 'disabled' ? 'none' : '';
+    recordScatter(d, hasFix);
     const obstCard = document.getElementById('obstCard');
     if (obstCard) obstCard.style.display = status === 'disabled' ? 'none' : '';
     gpsDisabled = status === 'disabled';
@@ -97,6 +100,161 @@ async function fetchGpsInfo() {
         updateChartValues(gpsSpeedChart, timestamp, [hasFix ? d.speed : null]);
     }
 }
+
+// ---- Position accuracy (scatter of readings while parked) ----
+// Readings are kept in this page only. Positions are turned into meters east/north of their
+// average, which is accurate to well under a millimeter over the few meters involved.
+let scatterChart = null;
+let scatterRecording = false;
+let scatterReadings = [];     // {lat, lon}
+let scatterStartedAt = 0;
+let scatterSkipped = 0;       // readings left out because the car was moving
+const SCATTER_MAX = 1800;     // an hour at one reading every 2 s
+
+function scatterPercentile(sorted, p) {
+    if (!sorted.length) return 0;
+    const i = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1));
+    return sorted[i];
+}
+
+function scatterStats() {
+    const n = scatterReadings.length;
+    if (!n) return null;
+    const lat0 = scatterReadings.reduce((a, r) => a + r.lat, 0) / n;
+    const lon0 = scatterReadings.reduce((a, r) => a + r.lon, 0) / n;
+    const mPerDegLat = 111320;
+    const mPerDegLon = 111320 * Math.cos(lat0 * Math.PI / 180);
+    const points = scatterReadings.map(r => ({ x: (r.lon - lon0) * mPerDegLon, y: (r.lat - lat0) * mPerDegLat }));
+    const dist = points.map(p => Math.hypot(p.x, p.y)).sort((a, b) => a - b);
+    return { points, cep50: scatterPercentile(dist, 0.5), r95: scatterPercentile(dist, 0.95), max: dist[dist.length - 1] };
+}
+
+function formatMeters(m) {
+    return m < 10 ? `${m.toFixed(1)} m` : `${Math.round(m)} m`;
+}
+
+function renderScatter() {
+    const s = scatterStats();
+    const n = scatterReadings.length;
+    const statsEl = document.getElementById('scatter-stats');
+    if (statsEl) {
+        statsEl.innerHTML = s && n >= 2
+            ? `<span>50% within <b>${formatMeters(s.cep50)}</b></span><span>95% within <b>${formatMeters(s.r95)}</b></span>` +
+              `<span>Farthest <b>${formatMeters(s.max)}</b></span><span>${n} readings</span>`
+            : '';
+    }
+    if (!scatterChart) return;
+    scatterChart.data.datasets[0].data = s ? s.points : [];
+    // Wide enough for the 95% circle with some margin, rounded to 1, 2, 5, 10... meters.
+    const range = niceMeters(s ? Math.max(2, s.r95 * 1.4, Math.min(s.max * 1.1, s.r95 * 3)) : 5);
+    scatterChart.$circles = s && n >= 2 ? [s.cep50, s.r95] : [];
+    // A meter must be as long across as it is up: the plot area is not quite square (the axis
+    // labels take room), so the longer side gets the wider range.
+    let xRange = range, yRange = range;
+    for (let pass = 0; pass < 2; pass++) {
+        for (const [axis, r] of [['x', xRange], ['y', yRange]]) {
+            scatterChart.options.scales[axis].min = -r;
+            scatterChart.options.scales[axis].max = r;
+        }
+        scatterChart.update('none');
+        const area = scatterChart.chartArea;
+        if (!area || !area.width || !area.height) break;
+        xRange = range * Math.max(1, area.width / area.height);
+        yRange = range * Math.max(1, area.height / area.width);
+    }
+}
+
+function niceMeters(m) {
+    const p = Math.pow(10, Math.floor(Math.log10(m)));
+    for (const f of [1, 2, 5, 10]) if (f * p >= m) return f * p;
+    return 10 * p;
+}
+
+function updateScatterStatus(text) {
+    const el = document.getElementById('scatter-status');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'obst-status' + (scatterRecording ? ' recording' : '');
+}
+
+function scatterStatusText() {
+    const minutes = Math.floor((Date.now() - scatterStartedAt) / 60000);
+    const seconds = Math.floor((Date.now() - scatterStartedAt) / 1000) % 60;
+    const elapsed = `${minutes}:${String(seconds).padStart(2, '0')}`;
+    const skipped = scatterSkipped ? ` · ${scatterSkipped} left out while moving` : '';
+    return `Recording ${elapsed}${skipped}`;
+}
+
+function recordScatter(d, hasFix) {
+    if (!scatterRecording) return;
+    if (!hasFix) {
+        updateScatterStatus(scatterStatusText() + ' · waiting for a fix');
+        return;
+    }
+    if (typeof d.fixAgeMs === 'number' && d.fixAgeMs > 3000) return;  // stale: no new reading
+    if (d.speed >= 2) {
+        scatterSkipped++;
+    } else if (scatterReadings.length < SCATTER_MAX) {
+        scatterReadings.push({ lat: d.latitude, lon: d.longitude });
+        renderScatter();
+    } else {
+        toggleScatter();  // full: stop
+        return;
+    }
+    updateScatterStatus(scatterStatusText());
+}
+
+function toggleScatter() {
+    scatterRecording = !scatterRecording;
+    const button = document.getElementById('scatterStart');
+    if (button) button.textContent = scatterRecording ? 'Stop' : 'Start';
+    if (scatterRecording) {
+        if (!scatterReadings.length) { scatterStartedAt = Date.now(); scatterSkipped = 0; }
+        updateScatterStatus(scatterStatusText());
+    } else {
+        updateScatterStatus(scatterReadings.length ? `Stopped · ${scatterReadings.length} readings` : 'Park the car, then press Start.');
+    }
+}
+
+function clearScatter() {
+    scatterReadings = [];
+    scatterSkipped = 0;
+    scatterStartedAt = Date.now();
+    renderScatter();
+    updateScatterStatus(scatterRecording ? scatterStatusText() : 'Park the car, then press Start.');
+}
+
+// Draws the CEP50 and 95% circles (radii in meters) around the average point.
+const scatterCirclesPlugin = {
+    id: 'scatterCircles',
+    afterDatasetsDraw(chart) {
+        const radii = chart.$circles || [];
+        if (!radii.length) return;
+        const { ctx, scales: { x, y } } = chart;
+        const cx = x.getPixelForValue(0), cy = y.getPixelForValue(0);
+        const pxX = Math.abs(x.getPixelForValue(1) - cx), pxY = Math.abs(y.getPixelForValue(1) - cy);
+        const styles = [['#00c853', [], 'CEP50'], ['#ffb300', [6, 4], '95%']];
+        ctx.save();
+        radii.forEach((r, i) => {
+            const [color, dash, label] = styles[i];
+            ctx.beginPath();
+            ctx.setLineDash(dash);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 2;
+            ctx.ellipse(cx, cy, Math.max(1, r * pxX), Math.max(1, r * pxY), 0, 0, 2 * Math.PI);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = color;
+            ctx.font = '11px sans-serif';
+            ctx.fillText(label, cx + r * pxX * 0.71 + 4, cy - r * pxY * 0.71 - 4);
+        });
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 3, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.restore();
+    }
+};
 
 // Like updateChart, for charts with one value per dataset (null leaves a gap).
 function updateChartValues(chart, timestamp, values) {
@@ -543,6 +701,38 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+
+    const ctxScatter = document.getElementById('scatterPlot')?.getContext('2d');
+    if (ctxScatter) {
+        const meterAxis = (title) => ({
+            type: 'linear', min: -5, max: 5, title: { display: true, text: title },
+            ticks: { maxTicksLimit: 9, callback: (v, i, ticks) => {
+                // The ends of a stretched axis fall between round values: no label there.
+                const end = i === 0 || i === ticks.length - 1;
+                return end && Math.abs(v * 2 - Math.round(v * 2)) > 1e-6 ? '' : `${Math.round(v * 10) / 10} m`;
+            } }, grid: { color: 'rgba(255,255,255,0.08)' }
+        });
+        scatterChart = new Chart(ctxScatter, {
+            type: 'scatter',
+            data: { datasets: [{ label: 'Readings', data: [], pointRadius: 3,
+                backgroundColor: 'rgba(41, 182, 246, 0.6)', borderWidth: 0 }] },
+            options: {
+                responsive: true,
+                aspectRatio: 1,
+                animation: false,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: { callbacks: { label: item =>
+                        `${formatMeters(Math.abs(item.parsed.x))} ${item.parsed.x >= 0 ? 'east' : 'west'}, ` +
+                        `${formatMeters(Math.abs(item.parsed.y))} ${item.parsed.y >= 0 ? 'north' : 'south'} of the average` } }
+                },
+                scales: { x: meterAxis('East (m)'), y: meterAxis('North (m)') }
+            },
+            plugins: [scatterCirclesPlugin]
+        });
+    }
+    document.getElementById('scatterStart')?.addEventListener('click', toggleScatter);
+    document.getElementById('scatterClear')?.addEventListener('click', clearScatter);
 
     const ctxSnr = document.getElementById('snrChart')?.getContext('2d');
     if (ctxSnr) {
