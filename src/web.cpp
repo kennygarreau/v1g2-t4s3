@@ -240,6 +240,28 @@ void serveCachedStaticFile(AsyncWebServer &server, const char *path, const char 
     });
 }
 
+// A library the pages load (Leaflet, Chart.js, Moment). A browser reaching the display over
+// the home network has internet, so it is sent to the same version on a public server and
+// the display serves only the redirect. Over the display's own access point there is no
+// internet, so the copy on flash is served. The redirect is never cached: the same browser
+// may come back over the access point, where it must get the local copy instead.
+void serveLibrary(AsyncWebServer &server, const char *path, const char *mimeType, const char *cdnUrl)
+{
+    server.on(path, HTTP_GET, [path, mimeType, cdnUrl](AsyncWebServerRequest *request) {
+        bool viaHomeNetwork = WiFi.isConnected() && request->client()->localIP() == WiFi.localIP();
+        if (viaHomeNetwork) {
+            AsyncWebServerResponse *response = request->beginResponse(302);
+            response->addHeader("Location", cdnUrl);
+            response->addHeader("Cache-Control", "no-store");
+            request->send(response);
+            return;
+        }
+        AsyncWebServerResponse *response = request->beginResponse(LittleFS, path, mimeType);
+        response->addHeader("Cache-Control", "public, max-age=2592000, immutable");
+        request->send(response);
+    });
+}
+
 void checkReboot() {
     if (isRebootPending && millis() - rebootTime >= 3000) {
         Serial.println("Rebooting...");
@@ -978,17 +1000,22 @@ void setupWebServer()
     serveStaticFile(server, "/gps.js", "application/javascript");
     serveStaticFile(server, "/gps-map.js", "application/javascript");
     serveStaticFile(server, "/logs.js", "application/javascript");
-    serveCachedStaticFile(server, "/js/chart.js", "application/javascript");
-    serveCachedStaticFile(server, "/js/moment.js", "application/javascript");
-    serveCachedStaticFile(server, "/js/chartjs-adapter-moment.js", "application/javascript");
-    // Leaflet 1.9.4, served locally so the map pages load without internet (map tiles still need it)
-    serveCachedStaticFile(server, "/js/leaflet/leaflet.js", "application/javascript");
-    serveCachedStaticFile(server, "/js/leaflet/leaflet.css", "text/css");
-    serveCachedStaticFile(server, "/js/leaflet/images/marker-icon.png", "image/png");
-    serveCachedStaticFile(server, "/js/leaflet/images/marker-icon-2x.png", "image/png");
-    serveCachedStaticFile(server, "/js/leaflet/images/marker-shadow.png", "image/png");
-    serveCachedStaticFile(server, "/js/leaflet/images/layers.png", "image/png");
-    serveCachedStaticFile(server, "/js/leaflet/images/layers-2x.png", "image/png");
+    // The versions on flash; the public copies must stay the same versions.
+#define JSDELIVR "https://cdn.jsdelivr.net/npm/"
+#define LEAFLET  "https://unpkg.com/leaflet@1.9.4/dist/"
+    serveLibrary(server, "/js/chart.js", "application/javascript", JSDELIVR "chart.js@4.4.8/dist/chart.umd.js");
+    serveLibrary(server, "/js/moment.js", "application/javascript", JSDELIVR "moment@2.30.1/moment.min.js");
+    serveLibrary(server, "/js/chartjs-adapter-moment.js", "application/javascript",
+                 JSDELIVR "chartjs-adapter-moment@1.0.1/dist/chartjs-adapter-moment.min.js");
+    serveLibrary(server, "/js/leaflet/leaflet.js", "application/javascript", LEAFLET "leaflet.js");
+    serveLibrary(server, "/js/leaflet/leaflet.css", "text/css", LEAFLET "leaflet.css");
+    serveLibrary(server, "/js/leaflet/images/marker-icon.png", "image/png", LEAFLET "images/marker-icon.png");
+    serveLibrary(server, "/js/leaflet/images/marker-icon-2x.png", "image/png", LEAFLET "images/marker-icon-2x.png");
+    serveLibrary(server, "/js/leaflet/images/marker-shadow.png", "image/png", LEAFLET "images/marker-shadow.png");
+    serveLibrary(server, "/js/leaflet/images/layers.png", "image/png", LEAFLET "images/layers.png");
+    serveLibrary(server, "/js/leaflet/images/layers-2x.png", "image/png", LEAFLET "images/layers-2x.png");
+#undef JSDELIVR
+#undef LEAFLET
     serveStaticFile(server, "/index2.html", "text/html");
     serveStaticFile(server, "/index.html", "text/html");
     serveStaticFile(server, "/update.html", "text/html");
