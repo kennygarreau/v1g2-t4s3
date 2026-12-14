@@ -21,17 +21,17 @@ void wifiScanTask(void *parameter) {
 void onWiFiEvent(WiFiEvent_t event) {
     wifi_mode_t currentMode = WiFi.getMode();
     switch (event) {
-        case WIFI_EVENT_WIFI_READY:
+        case ARDUINO_EVENT_WIFI_READY:
             Serial.println("Wifi ready.");
             break;
-        case WIFI_EVENT_STA_START:
+        case ARDUINO_EVENT_WIFI_STA_START:
             Serial.println("WiFi starting...");
             break;
-        case WIFI_EVENT_STA_STOP:
+        case ARDUINO_EVENT_WIFI_STA_STOP:
             Serial.println("WiFi stopping...");
             wifiConnected = false;
             break;
-        case WIFI_EVENT_STA_DISCONNECTED:
+        case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
             wifiConnected = false;
             Serial.println("WiFi disconnected. Attempting reconnect...");
             if (settings.enableWifi && !wifiConnecting && wifiScanTaskHandle == NULL) {
@@ -39,21 +39,21 @@ void onWiFiEvent(WiFiEvent_t event) {
                 xTaskCreate(wifiScanTask, "wifiScanTask", 4096, NULL, 1, &wifiScanTaskHandle);
             }
             break;
-        case WIFI_EVENT_STA_CONNECTED:
+        case ARDUINO_EVENT_WIFI_STA_CONNECTED:
             wifiConnected = true;
             Serial.printf("Station connected to %s.\n", WiFi.SSID().c_str());
             break;
-        case SYSTEM_EVENT_STA_GOT_IP:
+        case ARDUINO_EVENT_WIFI_STA_GOT_IP:
             wifiConnecting = false;
             Serial.printf("IP Address: %s\n", WiFi.localIP().toString().c_str());
             if (!webStarted) {
                 setupWebServer();
             }
             break;
-        case WIFI_EVENT_STA_WPS_ER_TIMEOUT:
+        case ARDUINO_EVENT_WPS_ER_TIMEOUT:
             Serial.println("Caught WiFi WPS enrollee timeout.");
             break;
-        case WIFI_EVENT_AP_START:
+        case ARDUINO_EVENT_WIFI_AP_START:
             Serial.printf("Access Point started. IP: %s\n", WiFi.softAPIP().toString().c_str());
             localWifiStarted = true;
             Serial.printf("DEBUG: localWifiStarted set to TRUE (event)\n");
@@ -61,17 +61,17 @@ void onWiFiEvent(WiFiEvent_t event) {
                 setupWebServer();
             }
             break;
-        case WIFI_EVENT_AP_STOP:
+        case ARDUINO_EVENT_WIFI_AP_STOP:
             Serial.println("Access Point stopped.");
             wifiClientConnected = false;
             Serial.printf("DEBUG: localWifiStarted set to FALSE\n");
             localWifiStarted = false;
             break;
-        case WIFI_EVENT_AP_STACONNECTED:
+        case ARDUINO_EVENT_WIFI_AP_STACONNECTED:
             Serial.println("A device connected to the AP.");
             wifiClientConnected = true;
             break;
-        case WIFI_EVENT_AP_STADISCONNECTED:
+        case ARDUINO_EVENT_WIFI_AP_STADISCONNECTED:
             Serial.println("A device disconnected from the AP.");
             wifiClientConnected = false;
             break;
