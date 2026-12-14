@@ -34,6 +34,9 @@
         .obst-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
         .obst-status { font-size: 13px; }
         .obst-status.recording { color: var(--accent); }
+        .scatter-wrap { max-width: 480px; margin: 0 auto; }
+        .scatter-stats { display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 13px; margin: 10px 0 4px; }
+        .scatter-stats b { font-weight: 600; }
         .obst-scale { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); margin-top: 10px; }
         .obst-scale .bar { width: 160px; height: 10px; border-radius: 5px;
             background: linear-gradient(to right, hsl(0,75%,50%), hsl(40,85%,50%), hsl(120,60%,42%)); }
@@ -101,6 +104,24 @@
                 </div>
             </div>
             <div class="gps-note" id="gps-note"></div>
+        </div>
+        <div class="card" id="scatterCard">
+            <div class="card-title">Position Accuracy</div>
+            <div class="obst-header">
+                <span class="obst-status" id="scatter-status">Park the car, then press Start.</span>
+                <span>
+                    <button class="btn btn-ghost" id="scatterStart" style="padding:5px 12px; font-size:12px;">Start</button>
+                    <button class="btn btn-ghost" id="scatterClear" style="padding:5px 12px; font-size:12px;">Clear</button>
+                </span>
+            </div>
+            <div class="scatter-stats" id="scatter-stats"></div>
+            <div class="scatter-wrap">
+                <canvas id="scatterPlot" aria-label="Position readings around their average while parked"></canvas>
+            </div>
+            <div class="gps-note">While parked, every reading should be the same spot, so the spread of the dots is the
+                GPS error. The inner circle holds half the readings (CEP50), the outer one 95%. A few minutes gives a
+                fair picture. Readings while moving are left out. Kept in this page only; nothing is saved. Some GPS
+                modules hold the position still when stopped, which shows as one dot.</div>
         </div>
         <div class="card" id="skyCard">
             <div class="card-title">Sky View</div>
