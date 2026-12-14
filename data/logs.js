@@ -30,7 +30,7 @@ function bandTitle(freq) {
 function describe(entry) {
     const freq = Number(entry.freq);
     return {
-        date: new Date(entry.ts * 1000).toLocaleString(),
+        date: new Date(entry.ts * 1000).toLocaleString([], { hourCycle: 'h23' }),  // 24-hour time
         lat: typeof entry.lat === 'number' ? entry.lat : 0,
         lon: typeof entry.lon === 'number' ? entry.lon : 0,
         title: bandTitle(freq),

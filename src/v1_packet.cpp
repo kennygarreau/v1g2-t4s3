@@ -414,6 +414,8 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
     const uint8_t lockoutBands = autoLockoutSettings.bands;
     const int lockoutRadius = autoLockoutSettings.radius;
     const int lockoutTolerance = autoLockoutSettings.freqTolerance;
+    // Store mode plays made-up alerts: they may be muted, but must not teach or refresh lockouts.
+    const bool realAlerts = !settings.displayTest;
     int alertTotal = 0, alertsLockedOut = 0;
     
     for (int i = 0; i < alerts.size(); i++) {
@@ -477,7 +479,7 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
         }
 
         const bool lockedOut = haveFix && (lockoutBandBit(bnd) & lockoutBands) &&
-            isLockedOut(latitude, longitude, bnd, bnd == BAND_LASER ? 0 : freqMhz, lockoutRadius, lockoutTolerance);
+            isLockedOut(latitude, longitude, bnd, bnd == BAND_LASER ? 0 : freqMhz, lockoutRadius, lockoutTolerance, realAlerts ? gpsTime : 0);
 
         if (priority && bnd != BAND_LASER) {
             if (!muted && gpsAvailable && currentSpeed <= lowSpeedThreshold) {
@@ -534,6 +536,7 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
             }
             tableAlerts.push_back({bnd, bnd == BAND_LASER ? (uint16_t)0 : freqMhz, strength, dir, lockedOut});
             updateLockoutTracking(bnd, bnd == BAND_LASER ? 0 : freqMhz, strength, haveFix ? &fix : nullptr);
+            if (realAlerts && haveFix && !lockedOut) learnLockoutHit(bnd, freqMhz, strength, dir, fix, gpsTime);
             alertTotal++;
             if (lockedOut) alertsLockedOut++;
         }

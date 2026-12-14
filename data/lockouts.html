@@ -102,48 +102,72 @@
                     </div>
                 </div>
 
-                <!-- Saved with the form but not used yet: auto-learning comes in a later update. -->
-                <fieldset class="form-later" disabled>
-                    <legend>Auto Lockouts &middot; coming in a later update</legend>
+                <fieldset class="form-section">
+                    <legend>Auto Lockouts</legend>
+                    <p class="form-note">The display learns sources it hears in the same place on separate trips, and locks them out automatically. Currently X and K only (within the bands above). Sources still being learned do not mute.</p>
                     <div class="form-grid">
                         <div class="field">
                             <label for="enableLockouts">Enable Auto Lockouts</label>
                             <select id="enableLockouts" name="enableLockouts">
-                                <option value="true">Yes</option>
                                 <option value="false">No</option>
+                                <option value="true">Yes</option>
                             </select>
                         </div>
                         <div class="field">
-                            <label for="requiredAlerts">Required Alerts</label>
+                            <label for="requiredAlerts">Passes to Learn</label>
                             <select id="requiredAlerts" name="requiredAlerts">
                                 <option value="2">2</option>
                                 <option value="3">3</option>
                                 <option value="4">4</option>
                                 <option value="5">5</option>
                             </select>
+                            <span class="field-hint">How many separate passes a source needs before it is locked out.</span>
                         </div>
                         <div class="field">
-                            <label for="learningTime">Learning Time (hours)</label>
-                            <select id="learningTime" name="learningTime">
-                                <option value="2">2</option>
-                                <option value="4">4</option>
-                                <option value="6">6</option>
-                                <option value="8">8</option>
-                                <option value="12">12</option>
-                                <option value="24">24</option>
-                                <option value="48">48</option>
+                            <label for="learnMinutes">Learning Time</label>
+                            <select id="learnMinutes" name="learnMinutes">
+                                <option value="5">5 minutes (for testing)</option>
+                                <option value="60">1 hour</option>
+                                <option value="120">2 hours</option>
+                                <option value="240">4 hours</option>
+                                <option value="480">8 hours</option>
+                                <option value="720">12 hours</option>
+                                <option value="1440">24 hours</option>
                             </select>
+                            <span class="field-hint">The time period until auto-learning can increment its pass count.</span>
                         </div>
                         <div class="field">
-                            <label for="inactiveTime">Inactive Time (months)</label>
-                            <select id="inactiveTime" name="inactiveTime">
-                                <option value="1">1</option>
+                            <label for="learnKeepDays">Keep Learning For</label>
+                            <select id="learnKeepDays" name="learnKeepDays">
+                                <option value="7">7 days</option>
+                                <option value="30">30 days</option>
+                                <option value="60">60 days</option>
+                                <option value="90">90 days</option>
+                            </select>
+                            <span class="field-hint">A source still being learned that is not heard again within this long is dropped, and starts over if it comes back.</span>
+                        </div>
+                        <div class="field">
+                            <label for="forgetPasses">Quiet Passes to Forget</label>
+                            <select id="forgetPasses" name="forgetPasses">
                                 <option value="2">2</option>
                                 <option value="3">3</option>
                                 <option value="4">4</option>
                                 <option value="5">5</option>
-                                <option value="6">6</option>
                             </select>
+                            <span class="field-hint">An auto lockout is deleted after this many passes in a row through it without the alert, at least Learning Time apart.</span>
+                        </div>
+                        <div class="field">
+                            <label for="inactiveTime">Inactive Time</label>
+                            <select id="inactiveTime" name="inactiveTime">
+                                <option value="1">1 month</option>
+                                <option value="2">2 months</option>
+                                <option value="3">3 months</option>
+                                <option value="4">4 months</option>
+                                <option value="5">5 months</option>
+                                <option value="6">6 months</option>
+                                <option value="12">12 months</option>
+                            </select>
+                            <span class="field-hint">An auto lockout not heard for this long is deleted, even if you have not driven past it. Manual lockouts are never deleted by themselves.</span>
                         </div>
                     </div>
                 </fieldset>
@@ -169,6 +193,7 @@
                     <label><input type="checkbox" id="filter-k" checked> K-band</label>
                     <label><input type="checkbox" id="filter-ka" checked> Ka-band</label>
                     <label><input type="checkbox" id="filter-laser" checked> Laser</label>
+                    <label title="Sources heard once or more that are not locked out yet; they do not mute"><input type="checkbox" id="filter-learning"> Show learning <span id="learning-count"></span></label>
                 </div>
             </div>
 
@@ -176,7 +201,8 @@
             <table id="lockoutTable">
                 <thead>
                     <tr>
-                        <th>Timestamp</th>
+                        <th>Added</th>
+                        <th>Last Heard</th>
                         <th>Type</th>
                         <th>Location</th>
                         <th>Direction</th>
@@ -186,7 +212,7 @@
                         <th>Strength</th>
                         <th>Count</th>
                         <th>Course</th>
-                        <th>Active</th>
+                        <th>Status</th>
                         <th></th>
                     </tr>
                 </thead>

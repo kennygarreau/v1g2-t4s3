@@ -49,12 +49,27 @@ void loadLockoutSettings() {
   preferences.begin("lockoutSettings", false);
   autoLockoutSettings.minThreshold = preferences.getInt("minThreshold", 3);
   autoLockoutSettings.enable = preferences.getBool("enable", false);
-  autoLockoutSettings.learningTime = preferences.getInt("learningTime", 24);
+  // Minutes since auto lockouts were built; the old "learningTime" (hours) key is not used.
+  autoLockoutSettings.learnMinutes = preferences.getInt("learnMinutes", LOCKOUT_LEARN_MINUTES_DEFAULT);
+  if (!isLockoutLearnMinutes(autoLockoutSettings.learnMinutes)) {
+    autoLockoutSettings.learnMinutes = LOCKOUT_LEARN_MINUTES_DEFAULT;
+  }
+  autoLockoutSettings.learnKeepDays = preferences.getInt("learnKeepDays", LOCKOUT_LEARN_KEEP_DAYS_DEFAULT);
+  if (!isLockoutLearnKeepDays(autoLockoutSettings.learnKeepDays)) {
+    autoLockoutSettings.learnKeepDays = LOCKOUT_LEARN_KEEP_DAYS_DEFAULT;
+  }
   autoLockoutSettings.lockoutColor = preferences.getUInt("lockoutColor", 0x9D4EDD); // violet
   autoLockoutSettings.setLockoutColor = preferences.getBool("setLockoutColor", true);
   autoLockoutSettings.requiredAlerts = preferences.getInt("requiredAlerts", 3);
   autoLockoutSettings.radius = preferences.getInt("lockoutRadius", 800);
   autoLockoutSettings.inactiveTime = preferences.getInt("inactiveTime", 3); // months
+  if (autoLockoutSettings.inactiveTime < 1 || autoLockoutSettings.inactiveTime > 12) {
+    autoLockoutSettings.inactiveTime = 3;
+  }
+  autoLockoutSettings.forgetPasses = preferences.getInt("forgetPasses", 3);
+  if (autoLockoutSettings.forgetPasses < 2 || autoLockoutSettings.forgetPasses > 5) {
+    autoLockoutSettings.forgetPasses = 3;
+  }
   autoLockoutSettings.bands = preferences.getUChar("lockoutBands", LOCKOUT_BANDS_DEFAULT) & LOCKOUT_BANDS_ALL;
   autoLockoutSettings.freqTolerance = preferences.getInt("freqTolerance", LOCKOUT_FREQ_TOLERANCE_DEFAULT);
   if (!isLockoutFreqTolerance(autoLockoutSettings.freqTolerance)) {

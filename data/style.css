@@ -168,22 +168,25 @@ form, #settingsForm {
     line-height: 1.4;
 }
 
-/* Settings that are saved but not used yet */
-.form-later {
-    border: 1px dashed var(--border);
+/* A group of settings within a form, e.g. Auto Lockouts */
+.form-section {
+    border: 1px solid var(--border);
     border-radius: 6px;
     margin: 16px 0 0;
     padding: 8px 12px 12px;
-    opacity: 0.55;
 }
 
-.form-later legend {
+.form-section legend {
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.05em;
     text-transform: uppercase;
     color: var(--text-muted);
     padding: 0 6px;
+}
+
+select:disabled {
+    opacity: 0.5;
 }
 
 label, .field label {
@@ -328,6 +331,7 @@ tr:hover td { background: rgba(255,255,255,0.025); }
     padding-left: 8px;
     padding-right: 8px;
 }
+.nowrap { white-space: nowrap; }
 
 /* ── Section header row ── */
 .section-header {
@@ -622,6 +626,14 @@ canvas {
     font-weight: 400;
     letter-spacing: 0;
 }
+
+/* Lockouts table: a second line in a cell, and the row's buttons */
+.cell-note {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+.lockout-actions .btn { display: block; width: 100%; padding: 3px 10px; font-size: 12px; }
+.lockout-actions .btn + .btn { margin-top: 6px; }
 
 /* Collapsible settings toggle */
 #toggleSettings {
