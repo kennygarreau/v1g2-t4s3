@@ -218,7 +218,7 @@ void beginLvglHelperDMA(LilyGo_Display &board, bool debug) {
     lv_color_t *buf1 = (lv_color_t *)ps_malloc(lv_buffer_size);
     lv_color_t *buf2 = (lv_color_t *)ps_malloc(lv_buffer_size);
     */
-    size_t lv_buffer_size = (board.width() * board.height() / 10) * sizeof(lv_color_t);  // Reduce buffer size to fit DMA
+    size_t lv_buffer_size = (board.width() * board.height() / 20) * sizeof(lv_color_t);  // 1/20 screen: Arduino 3.x leaves ~50 KB less internal DMA RAM
 
     lv_color_t *buf1 = (lv_color_t *)heap_caps_malloc(lv_buffer_size, MALLOC_CAP_DMA);
     lv_color_t *buf2 = (lv_color_t *)heap_caps_malloc(lv_buffer_size, MALLOC_CAP_DMA);
@@ -231,7 +231,7 @@ void beginLvglHelperDMA(LilyGo_Display &board, bool debug) {
         Serial.println("ERROR: Buffers are NOT DMA-capable!");
     }
 
-    lv_disp_draw_buf_init(&draw_buf, buf1, buf2, board.width() * board.height() / 10);
+    lv_disp_draw_buf_init(&draw_buf, buf1, buf2, board.width() * board.height() / 20);
 
     /*Initialize the display*/
     lv_disp_drv_init( &disp_drv );
