@@ -15,6 +15,10 @@
 #include "esp_task_wdt.h"
 #include "gps.h"
 #include "lockouts.h"
+#include <atomic>
+#include <map>
+#include <deque>
+#include "esp_rom_crc.h"
 
 constexpr size_t FLUSH_THRESHOLD = 100; // Flush at 100 entries in memory
 
@@ -205,38 +209,150 @@ void systemManagerTask(void *pvParameters) {
     }
 }
 
-// should be renamed to LittleFS, placeholder for now
-String readFileFromSPIFFS(const char *path)
-{
-    File file = LittleFS.open(path, "r");
-    if (!file || file.isDirectory())
-    {
-        return "<h1>404 - Page not found</h1>";
+// ---- Web files: gzip and revalidation ----
+// A web file is on flash either as itself or gzipped (<path>.gz, from web.tar). The library
+// serves <path>.gz with Content-Encoding: gzip when <path> itself is missing, so installing
+// one form removes the other (removeOtherWebFileForm).
+//
+// Pages, scripts and styles are sent with an ETag (a checksum of the file) and
+// "Cache-Control: no-cache": the browser keeps its copy but asks each time, and gets an empty
+// 304 when the file is unchanged. Checksums are worked out on first request and kept until
+// web files change (webFilesChanged()). Only the async_tcp task touches the cache.
+static std::atomic<uint32_t> webFilesVersion{0};
+static std::map<String, String> etagCache;  // file on flash -> ETag
+static uint32_t etagCacheVersion = 0;
+
+static void webFilesChanged() { webFilesVersion++; }
+
+static String plainWebPath(const String &path) {
+    return path.endsWith(".gz") ? path.substring(0, path.length() - 3) : path;
+}
+
+static void removeOtherWebFileForm(const String &path) {
+    const String other = path.endsWith(".gz") ? plainWebPath(path) : path + ".gz";
+    if (LittleFS.exists(other)) LittleFS.remove(other);
+}
+
+static String webFileOnFlash(const String &path) {
+    if (LittleFS.exists(path)) return path;
+    if (LittleFS.exists(path + ".gz")) return path + ".gz";
+    return "";
+}
+
+static String webFileETag(const String &flashPath) {
+    const uint32_t version = webFilesVersion.load();
+    if (version != etagCacheVersion) {
+        etagCache.clear();
+        etagCacheVersion = version;
     }
-    String content;
-    while (file.available())
-    {
-        content += String((char)file.read());
+    auto it = etagCache.find(flashPath);
+    if (it != etagCache.end()) return it->second;
+
+    File f = LittleFS.open(flashPath, "r");
+    if (!f) return "";
+    uint8_t buf[512];
+    uint32_t crc = 0;
+    size_t n;
+    while ((n = f.read(buf, sizeof buf)) > 0) crc = esp_rom_crc32_le(crc, buf, n);
+    const size_t size = f.size();
+    f.close();
+    char tag[24];
+    snprintf(tag, sizeof tag, "\"%08lx-%x\"", (unsigned long)crc, (unsigned)size);
+    return etagCache[flashPath] = tag;
+}
+
+// ---- At most a few file responses at once ----
+// Each response sending a body holds a send buffer and up to ~5.7 KB of unacknowledged data in
+// internal RAM until its connection closes, and the browser opens several at once. Past
+// MAX_FILE_RESPONSES, requests are paused (the library's request continuation) and wait their
+// turn; they cost only their connection meanwhile.
+// The server closes every connection after its response, so a disconnect frees the slot.
+// Handlers and disconnect callbacks all run in the async_tcp task.
+static const int MAX_FILE_RESPONSES = 3;
+static const size_t MAX_WAITING_REQUESTS = 16;
+static int activeFileResponses = 0;
+struct WaitingRequest {
+    AsyncWebServerRequest *request;      // identifies it; use only through `handle`
+    AsyncWebServerRequestPtr handle;     // empty once the request is gone
+    std::function<void(AsyncWebServerRequest *)> start;
+};
+static std::deque<WaitingRequest> waitingRequests;
+
+static void startWaitingRequests() {
+    while (activeFileResponses < MAX_FILE_RESPONSES && !waitingRequests.empty()) {
+        WaitingRequest next = std::move(waitingRequests.front());
+        waitingRequests.pop_front();
+        std::shared_ptr<AsyncWebServerRequest> request = next.handle.lock();
+        if (!request) continue;
+        activeFileResponses++;
+        next.start(request.get());  // send() on a paused request sends it now
     }
-    file.close();
-    return content;
+}
+
+// Runs start(request), which must send the response, now or once a slot is free.
+static void sendWhenFree(AsyncWebServerRequest *request, std::function<void(AsyncWebServerRequest *)> start) {
+    const bool runNow = activeFileResponses < MAX_FILE_RESPONSES;
+    if (!runNow && waitingRequests.size() >= MAX_WAITING_REQUESTS) {
+        AsyncWebServerResponse *response = request->beginResponse(503, "text/plain", "Busy, try again");
+        response->addHeader("Retry-After", "1");
+        request->send(response);
+        return;
+    }
+    request->onDisconnect([request]() {
+        for (auto it = waitingRequests.begin(); it != waitingRequests.end(); ++it) {
+            if (it->request == request) {  // the browser gave up while it waited
+                waitingRequests.erase(it);
+                return;
+            }
+        }
+        activeFileResponses--;
+        startWaitingRequests();
+    });
+    if (runNow) {
+        activeFileResponses++;
+        start(request);
+    } else {
+        waitingRequests.push_back({request, request->pause(), std::move(start)});
+    }
+}
+
+static void sendWebFile(AsyncWebServerRequest *request, const char *path, const char *mimeType) {
+    const String flashPath = webFileOnFlash(path);
+    if (flashPath.isEmpty()) {
+        request->send(404);
+        return;
+    }
+    const String etag = webFileETag(flashPath);
+    if (!etag.isEmpty() && request->hasHeader("If-None-Match") && request->header("If-None-Match") == etag) {
+        AsyncWebServerResponse *response = request->beginResponse(304);
+        response->addHeader("ETag", etag);
+        response->addHeader("Cache-Control", "no-cache");
+        request->send(response);
+        return;
+    }
+    sendWhenFree(request, [path, mimeType, etag](AsyncWebServerRequest *request) {
+        AsyncWebServerResponse *response = request->beginResponse(LittleFS, path, mimeType);
+        if (!etag.isEmpty()) response->addHeader("ETag", etag);
+        response->addHeader("Cache-Control", "no-cache");
+        request->send(response);
+    });
 }
 
 void serveStaticFile(AsyncWebServer &server, const char *path, const char *mimeType)
 {
-    server.on(path, HTTP_GET, [path, mimeType](AsyncWebServerRequest *request) { 
-        request->send(LittleFS, path, mimeType); 
+    server.on(path, HTTP_GET, [path, mimeType](AsyncWebServerRequest *request) {
+        sendWebFile(request, path, mimeType);
     });
 }
 
 void serveCachedStaticFile(AsyncWebServer &server, const char *path, const char *mimeType)
 {
     server.on(path, HTTP_GET, [path, mimeType](AsyncWebServerRequest *request) {
-        AsyncWebServerResponse *response =
-            request->beginResponse(LittleFS, path, mimeType);
-
-        response->addHeader("Cache-Control", "public, max-age=2592000, immutable");
-        request->send(response);
+        sendWhenFree(request, [path, mimeType](AsyncWebServerRequest *request) {
+            AsyncWebServerResponse *response = request->beginResponse(LittleFS, path, mimeType);
+            response->addHeader("Cache-Control", "public, max-age=2592000, immutable");
+            request->send(response);
+        });
     });
 }
 
@@ -256,9 +372,11 @@ void serveLibrary(AsyncWebServer &server, const char *path, const char *mimeType
             request->send(response);
             return;
         }
-        AsyncWebServerResponse *response = request->beginResponse(LittleFS, path, mimeType);
-        response->addHeader("Cache-Control", "public, max-age=2592000, immutable");
-        request->send(response);
+        sendWhenFree(request, [path, mimeType](AsyncWebServerRequest *request) {
+            AsyncWebServerResponse *response = request->beginResponse(LittleFS, path, mimeType);
+            response->addHeader("Cache-Control", "public, max-age=2592000, immutable");
+            request->send(response);
+        });
     });
 }
 
@@ -329,8 +447,9 @@ static bool isAllowedWebPath(const String &path) {
         char c = path[i];
         if (!isalnum((unsigned char)c) && c != '.' && c != '_' && c != '-' && c != '/') return false;
     }
+    const String plain = plainWebPath(path);  // <web file>.gz is a gzipped web file
     for (const char *ext : allowedExtensions) {
-        if (path.endsWith(ext)) return true;
+        if (plain.endsWith(ext)) return true;
     }
     return false;
 }
@@ -369,7 +488,7 @@ static void handleUploadChunk(AsyncWebServerRequest *request, const String &file
         uploadTarget.trim();
         if (!uploadTarget.startsWith("/")) uploadTarget = "/" + uploadTarget;
         if (!isAllowedWebPath(uploadTarget)) {
-            failUpload(400, "Path not allowed: use a web file such as /update.js (.html .js .css .ico .woff2 .png .svg .jpg)");
+            failUpload(400, "Path not allowed: use a web file such as /update.js (.html .js .css .ico .woff2 .png .svg .jpg, or one of those gzipped: .gz)");
             return;
         }
 
@@ -405,6 +524,8 @@ static void handleUploadChunk(AsyncWebServerRequest *request, const String &file
             failUpload(500, "Could not replace " + uploadTarget);
             return;
         }
+        removeOtherWebFileForm(uploadTarget);
+        webFilesChanged();
         Serial.printf("File upload done: %s (%u bytes)\n", uploadTarget.c_str(), (unsigned)uploadBytes);
     }
 }
@@ -566,7 +687,7 @@ static String bundleIndex(const uint8_t *data, size_t size, std::vector<BundleEn
         if (!path.startsWith("/")) path = "/" + path;
         if (!isAllowedWebPath(path)) return "The bundle holds a file that is not a web file: " + path;
         for (const BundleEntry &e : entries) {
-            if (e.path == path) return "The bundle holds " + path + " twice";
+            if (plainWebPath(e.path) == plainWebPath(path)) return "The bundle holds " + plainWebPath(path) + " twice";
         }
         if (entries.size() >= BUNDLE_MAX_FILES) {
             return "The bundle holds more than " + String(BUNDLE_MAX_FILES) + " files";
@@ -577,8 +698,8 @@ static String bundleIndex(const uint8_t *data, size_t size, std::vector<BundleEn
     // risk leaving no way to fix things over the web.
     bool hasUpdatePage = false, hasUpdateScript = false;
     for (const BundleEntry &e : entries) {
-        hasUpdatePage |= e.path == "/update.html";
-        hasUpdateScript |= e.path == "/update.js";
+        hasUpdatePage |= plainWebPath(e.path) == "/update.html";
+        hasUpdateScript |= plainWebPath(e.path) == "/update.js";
     }
     if (!hasUpdatePage || !hasUpdateScript) {
         return "Not a complete web files bundle (update.html or update.js is missing)";
@@ -690,6 +811,11 @@ static void bundleInstallTask(void *) {
             vTaskDelay(1);
         }
         error = bundleWrite(changed, slowest);
+        if (error.isEmpty()) {
+            // A file now gzipped must not leave its old plain copy, which would be served instead.
+            for (const BundleEntry &e : entries) removeOtherWebFileForm(e.path);
+        }
+        webFilesChanged();
     }
 
     const size_t unchanged = entries.size() - changed.size();
@@ -978,12 +1104,12 @@ void setupWebServer()
 {
     if (wifiConnected) {
         server.on("/", HTTP_GET, [](AsyncWebServerRequest *request) { 
-            request->send(200, "text/html", readFileFromSPIFFS("/index.html")); 
+            sendWebFile(request, "/index.html", "text/html");
         });
         Serial.println("serving network connected webserver");
     } else {
         server.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
-            request->send(200, "text/html", readFileFromSPIFFS("/index2.html")); 
+            sendWebFile(request, "/index2.html", "text/html");
         });
         Serial.println("serving local copy of webserver");
     }

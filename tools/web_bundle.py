@@ -4,9 +4,14 @@ Installing web.tar replaces the web pages without erasing saved logs or lockouts
 littlefs.bin. The device takes a plain ustar archive of web files only (.html .js .css .ico
 .woff2 .png .svg .jpg), so anything else in data/ is refused here, before it gets that far.
 
+Text files (.html .js .css .svg .ico) go in gzipped, as <name>.gz, when that makes them smaller: the device serves them with
+Content-Encoding: gzip and removes the plain copy it had. Already-compressed formats go in as is.
+
 From PlatformIO:  pio run -e t4s3 -t webbundle   (writes .pio/build/t4s3/web.tar)
 On its own:       python3 tools/web_bundle.py [data dir] [output file]
 """
+import gzip
+import io
 import os
 import re
 import sys
@@ -16,6 +21,7 @@ ALLOWED_EXTENSIONS = ('.html', '.js', '.css', '.ico', '.woff2', '.png', '.svg', 
 MAX_FILES = 64        # BUNDLE_MAX_FILES in web.cpp
 MAX_PATH = 48         # isAllowedWebPath in web.cpp, with the leading "/"
 REQUIRED = ('update.html', 'update.js')
+GZIP_EXTENSIONS = ('.html', '.js', '.css', '.svg', '.ico')
 
 
 def collect(data_dir):
@@ -29,7 +35,8 @@ def collect(data_dir):
             rel = os.path.relpath(full, data_dir).replace(os.sep, '/')
             if not rel.endswith(ALLOWED_EXTENSIONS):
                 sys.exit(f'web_bundle: {rel} is not a web file type the device accepts')
-            if len('/' + rel) > MAX_PATH or not re.fullmatch(r'[A-Za-z0-9._/-]+', rel):
+            stored = rel + '.gz' if rel.endswith(GZIP_EXTENSIONS) else rel
+            if len('/' + stored) > MAX_PATH or not re.fullmatch(r'[A-Za-z0-9._/-]+', rel):
                 sys.exit(f'web_bundle: {rel}: the device accepts paths of at most {MAX_PATH} '
                          'characters made of letters, digits, . _ - and /')
             files.append((full, rel))
@@ -45,16 +52,28 @@ def collect(data_dir):
 def build(data_dir, out_path):
     files = collect(data_dir)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    # The same input gives the same bytes: fixed order, times and owners.
+    plain_total = stored_total = 0
+    # The same input gives the same bytes: fixed order, times and owners, gzip without a name or time.
     with tarfile.open(out_path, 'w', format=tarfile.USTAR_FORMAT) as tar:
         for full, rel in files:
-            info = tar.gettarinfo(full, arcname=rel)
+            with open(full, 'rb') as f:
+                data = f.read()
+            plain_total += len(data)
+            if rel.endswith(GZIP_EXTENSIONS):
+                buf = io.BytesIO()
+                with gzip.GzipFile(filename='', mode='wb', compresslevel=9, fileobj=buf, mtime=0) as gz:
+                    gz.write(data)
+                if len(buf.getvalue()) < len(data):  # some files (favicon.ico) do not shrink
+                    data, rel = buf.getvalue(), rel + '.gz'
+            stored_total += len(data)
+            info = tarfile.TarInfo(rel)
+            info.size = len(data)
             info.mtime = 0
             info.uid = info.gid = 0
             info.uname = info.gname = ''
             info.mode = 0o644
-            with open(full, 'rb') as f:
-                tar.addfile(info, f)
+            tar.addfile(info, io.BytesIO(data))
+    print(f'web_bundle: {plain_total // 1024} KB of web files, {stored_total // 1024} KB after gzip')
     size = os.path.getsize(out_path)
     print(f'web_bundle: {out_path}: {len(files)} files, {size / 1024:.0f} KB')
 

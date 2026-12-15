@@ -48,6 +48,5 @@ void checkReboot();
 void serviceWebBundlePopup();
 void getDeviceStats();
 void bootDeviceStats();
-String readFileFromSPIFFS(const char* path);
 
 #endif
