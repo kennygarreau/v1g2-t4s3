@@ -117,7 +117,7 @@ void loadSettings() {
   }
 
   settings.textColor = preferences.getUInt("textColor", 0xFF0000);
-  settings.useDefaultV1Mode = preferences.getBool("useDefMode", true);  // the V1's own mode letter
+  settings.useDefaultV1Mode = preferences.getBool("useDefMode", false);
   settings.turnOffDisplay = preferences.getBool("turnOffDisplay", true);
   settings.onlyDisplayBTIcon = preferences.getBool("onlyDispBTIcon", true);
 

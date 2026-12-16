@@ -1001,8 +1001,9 @@ void tick_screen_main() {
         }
     
         static int lastAlertCount = -1;
-        // Alert present = show the bogey counter, hide the mode + custom freq indicator
-        if (alertPresent && useDefault && (lastAlertCount != alertCount)) {
+        // Alert present = show the bogey counter, hide the mode + custom freq indicator. A count of
+        // 0 is no bogey: the mode letter stays rather than a big 0.
+        if (alertPresent && useDefault && (lastAlertCount != alertCount) && (laserAlert || alertCount > 0)) {
             if (laserAlert) {
                 LV_LOG_INFO("update UI to LASER alert");
                 lv_obj_add_flag(objects.default_mode, LV_OBJ_FLAG_HIDDEN);

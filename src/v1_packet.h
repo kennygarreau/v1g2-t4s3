@@ -117,6 +117,8 @@ struct AlertRowInfo {
 // Alert data start: reset on connect, set by the first respAlertData frame. Until then the
 // request is sent again (a busy V1 drops it).
 void noteV1Connected();
+// True if a whole respAlertData frame holds an alert (alert count not 0).
+bool alertTableHasAlerts(const uint8_t* frame);
 void noteEspFrame(const uint8_t* frame, size_t length);
 bool alertDataStarted();
 

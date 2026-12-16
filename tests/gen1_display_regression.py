@@ -78,7 +78,45 @@ int main(){
  noteEspFrame(idleTable.data(),idleTable.size()); assert(alertDataStarted());
  noteV1Connected(); assert(!alertDataStarted());
  noteEspFrame(kRear.data(),kRear.size()); assert(alertDataStarted());
- puts("PASS: Gen1 mode letters (A l L U u C c), bar graph to 6 bars, alert table rows, alert data start");
+ // Euro C/c toggles (esp3.txt, 11:32:51 and 11:33:05-06), every frame in order. The Gen1 shows no
+ // digit mid-change: A (from the US mode before Euro) then C, and C straight to c. The empty alert
+ // tables in between are no alert, so no bogey count of 0 replaces the letter.
+ const F dA ={0xaa,0xd8,0xea,0x31,0x09,0x77,0x77,0x00,0x00,0x00,0x3c,0x00,0x00,0xd0,0xab};  // 11:32:51.243
+ const F dC ={0xaa,0xd8,0xea,0x31,0x09,0x39,0x39,0x00,0x00,0x00,0x3c,0x00,0x00,0x54,0xab};  // 11:32:51.847
+ const F dc ={0xaa,0xd8,0xea,0x31,0x09,0x58,0x58,0x00,0x00,0x00,0x3c,0x00,0x00,0x92,0xab};  // 11:33:06.425
+ const F empty={0xaa,0xd4,0xea,0x43,0x08,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xb3,0xab};     // 11:33:05.585
+ const F busy36={0xaa,0xd8,0xea,0x66,0x02,0x36,0x0a,0xab};                                    // 11:33:05.943
+ const F reqC={0xaa,0xda,0xe6,0x36,0x02,0x02,0xa4,0xab};                    // our reqChangeMode 02, echoed
+ for (const F* f : {&dA,&dC,&dc,&empty,&busy36,&reqC}) {
+  unsigned sum=0; for (size_t i=0;i+2<f->size();++i) sum+=(*f)[i];
+  assert((sum&0xff)==(*f)[f->size()-2]);
+ }
+ const F* seq[]={&dA,&dA,&busy36,&dC,&dC,&empty,&dC,&reqC,&dC,&busy36,&dC,&empty,&busy36,&dC,
+                 &busy36,&dC,&dC,&empty,&dc,&dc,&empty,&dc,&dc};
+ const uint8_t want[]={MODE_ALL_BOGEYS,MODE_ALL_BOGEYS,MODE_ALL_BOGEYS,MODE_EURO_CUSTOM_K_ON,
+  MODE_EURO_CUSTOM_K_ON,MODE_EURO_CUSTOM_K_ON,MODE_EURO_CUSTOM_K_ON,MODE_EURO_CUSTOM_K_ON,
+  MODE_EURO_CUSTOM_K_ON,MODE_EURO_CUSTOM_K_ON,MODE_EURO_CUSTOM_K_ON,MODE_EURO_CUSTOM_K_ON,
+  MODE_EURO_CUSTOM_K_ON,MODE_EURO_CUSTOM_K_ON,MODE_EURO_CUSTOM_K_ON,MODE_EURO_CUSTOM_K_ON,
+  MODE_EURO_CUSTOM_K_ON,MODE_EURO_CUSTOM_K_ON,MODE_EURO_CUSTOM_K_OFF,MODE_EURO_CUSTOM_K_OFF,
+  MODE_EURO_CUSTOM_K_OFF,MODE_EURO_CUSTOM_K_OFF,MODE_EURO_CUSTOM_K_OFF};
+ static_assert(sizeof(seq)/sizeof(seq[0])==sizeof(want),"one expected mode per frame");
+ uint8_t shown=0;
+ for (size_t i=0;i<sizeof(want);++i) {
+  const F& f=*seq[i];
+  if (f[3]==0x31) { uint8_t m=modeFromDisplayFrame(f.data()); if (m) shown=m; }
+  if (f[3]==0x43) assert(!alertTableHasAlerts(f.data()));
+  assert(shown==want[i]);
+ }
+ // A digit that is no mode letter (0, 1) or an alert keeps the last letter.
+ F d0=dC; d0[5]=d0[6]=0x3f; assert(modeFromDisplayFrame(d0.data())==0);
+ F d1=dC; d1[5]=d1[6]=0x06; assert(modeFromDisplayFrame(d1.data())==0);
+ F kAlert=dC; kAlert[7]=0x07; kAlert[8]=kAlert[9]=0x24; assert(modeFromDisplayFrame(kAlert.data())==0);
+ // A Gen2 reports the mode in aux1 bits 2-3 (Logic = 2), whatever the counter shows.
+ F gen2=dC; gen2[11]=0x08; assert(modeFromDisplayFrame(gen2.data())==MODE_LOGIC);
+ // Tables with a row are alerts.
+ for (const F* f : {&kRear,&ka2a,&t3a}) assert(alertTableHasAlerts(f->data()));
+ assert(!alertTableHasAlerts(idleTable.data()));
+ puts("PASS: Gen1 mode letters (A l L U u C c), bar graph to 6 bars, alert table rows, alert data start, Euro C/c toggle");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='v1-gen1-display-') as tmp:

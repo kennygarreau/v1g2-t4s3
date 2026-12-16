@@ -127,6 +127,23 @@ static uint8_t modeFromBogeyDigit(uint8_t img) {
     }
 }
 
+// The V1's mode from one whole infDisplayData frame: aux1 bits 2-3. A Gen1 sends aux1 = 00 (bench,
+// V3.8945) and shows its mode as the bogey counter letter while nothing alerts, so read it there
+// when aux1 has none. 0 = no mode in this frame (an alert, or an image that is no mode letter):
+// the caller keeps the last mode. On a Euro C/c toggle the Gen1 goes straight from one letter to
+// the other (bench, 11:33:06), with no digit in between.
+static uint8_t modeFromDisplayFrame(const uint8_t* f) {
+    uint8_t mode = (f[11] >> 2) & 0x03;
+    if (mode == 0 && f[7] == 0 && ((f[8] | f[9]) & 0x0F) == 0) {
+        mode = modeFromBogeyDigit(f[5] ? f[5] : f[6]);
+    }
+    return mode;
+}
+
+bool alertTableHasAlerts(const uint8_t* frame) {
+    return (frame[5] & 0x0F) != 0;  // low nibble of the first row: the alert count
+}
+
 // Signal bars for a V1 Gen1, from its own bar graph (infDisplayData byte 2, one bit per LED).
 // The Gen1 lit 2 to 8 LEDs and never 1 (bench, V3.8945: 03 07 0f 1f 3f 7f ff), so its 7 steps
 // go onto the 6 bars as 2 LEDs = 1 bar ... 7 or 8 LEDs = 6 bars.
@@ -762,12 +779,8 @@ void PacketDecoder::decode_v2(int lowSpeedThreshold, uint8_t currentSpeed) {
             set_var_prioBars(gen1BarsFromBarGraph(rawpacket[7]));
         }
 
-        uint8_t mode = ((aux1 >> 2) & 0x03);
-        // A Gen1 sends aux1 = 00 (bench, V3.8945). Its mode shows as a letter on the bogey counter
-        // while nothing alerts, so read it there when aux1 has none. Mid-alert the last mode stays.
-        if (mode == 0 && rawpacket[7] == 0 && ((bandArrow1 | bandArrow2) & 0x0F) == 0) {
-            mode = modeFromBogeyDigit(rawpacket[5] ? rawpacket[5] : rawpacket[6]);
-        }
+        // Mid-alert, or on an image that is no mode letter, the last mode stays.
+        uint8_t mode = modeFromDisplayFrame(rawpacket.data());
 
         static uint8_t lastMode = 0xFF;
 
@@ -780,6 +793,11 @@ void PacketDecoder::decode_v2(int lowSpeedThreshold, uint8_t currentSpeed) {
             needsMode = mode == 0;  // keep decoding display packets until a mode is known
         }
     } 
+    else if (packetID == 0x43 && !alertTableHasAlerts(rawpacket.data())) {
+        // An empty table is no alert. It reaches here while needsMode is set (after a long press,
+        // until the new mode shows): decoding it drew a bogey count of 0 over the mode letter.
+        alertTableRaw.clear();
+    }
     else if (packetID == 0x43) {
         uint8_t alertC = rawpacket[5];
         alertCountValue = alertC & 0b00001111;

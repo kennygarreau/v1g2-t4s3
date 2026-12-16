@@ -321,7 +321,7 @@ static void notifyDisplayCallbackv2(NimBLERemoteCharacteristic* pCharacteristic,
         !(length > 10 && (pData[10] & 0x01))) set_var_muted(false);
   } 
   else if (packetId == 0x43) {
-    hasAlerts = (pData[5] & 0x0F) != 0; // Low nibble is the alert count.
+    hasAlerts = alertTableHasAlerts(pData);
     // The last alert stays on screen for ALERT_HOLD_MS after the table empties.
     if (hasAlerts) noteAlertTableActive();
     else noteAlertTableEmpty();
