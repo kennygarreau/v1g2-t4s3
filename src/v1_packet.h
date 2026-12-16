@@ -96,8 +96,8 @@ const ModeInfo modeTable[8] = {
     {"ADV LOGIC", "L"},
     {"EURO", "U"},
     {"EURO K OFF", "u"},
-    {"CUSTOM", "C"},
-    {"CUSTOM K OFF", "c"}
+    {"CUSTOM SWEEPS", "C"},
+    {"CUSTOM SWEEPS K OFF", "c"}
 };
 
 // True once the V1 reported a V3.xxxx version (V1 Gen1). Unknown versions count as Gen2.
