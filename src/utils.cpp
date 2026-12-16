@@ -316,9 +316,13 @@ extern "C" void main_press_handler(lv_event_t * e) {
             lockOutCurrentAlerts();
             return;
         }
-        uint8_t newMode;
+        // Mode not known yet: 01 is All Bogeys in USA mode and K on in Euro mode, both safe.
+        uint8_t newMode = MODE_ALL_BOGEYS;
 
-        switch (globalConfig.rawMode) {
+        if (globalConfig.euroMode) {
+            // Euro has no Logic modes: reqChangeMode 01 = K on, 02 = K off (bench, Gen1 V3.8945).
+            newMode = globalConfig.euroModeNum == 1 ? 2 : 1;
+        } else switch (globalConfig.rawMode) {
             case MODE_ALL_BOGEYS:
                 newMode = MODE_ALL_BOGEYS + 1;
                 break;

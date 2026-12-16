@@ -107,6 +107,22 @@ void processSection_v2(std::vector<uint8_t> packet, uint8_t offset) {
     globalConfig.sections.emplace_back(lowerBound, upperBound);
 }
 
+// The V1's mode from the bogey counter image while nothing alerts (bench, V1 Gen1 V3.8945).
+// Segments bit 0 a .. bit 6 g, bit 7 the dot (ignored). USA: A All Bogeys, l Logic, L Advanced Logic.
+// Euro: U / C (custom sweeps) = K on (1), u / c = K off (2). False for any other image.
+static bool modeFromBogeyDigit(uint8_t img, uint8_t& mode, bool& euro) {
+    switch (img & 0x7F) {
+        case 0x77: mode = MODE_ALL_BOGEYS; euro = false; return true;  // A
+        case 0x18: mode = MODE_LOGIC;      euro = false; return true;  // l
+        case 0x38: mode = MODE_ADVLOGIC;   euro = false; return true;  // L
+        case 0x3E: mode = 1; euro = true; return true;                 // U
+        case 0x1C: mode = 2; euro = true; return true;                 // u
+        case 0x39: mode = 1; euro = true; return true;                 // C
+        case 0x58: mode = 2; euro = true; return true;                 // c
+        default: return false;
+    }
+}
+
 BandArrowData processBandArrow_v2(uint8_t& bandArrow) {
     BandArrowData data = {false};
 
@@ -687,14 +703,34 @@ void PacketDecoder::decode_v2(int lowSpeedThreshold, uint8_t currentSpeed) {
         */
 
         uint8_t mode = ((aux1 >> 2) & 0x03);
-        static uint8_t lastMode = 0xFF;
+        bool euro = false;
+        bool modeKnown = mode != 0;
+        // A Gen1 sends no mode in aux1. Its mode shows as a letter on the bogey counter while nothing
+        // alerts (bench, V3.8945), so read it there when aux1 has none.
+        if (!modeKnown && rawpacket[7] == 0 && ((bandArrow1 | bandArrow2) & 0x0F) == 0) {
+            modeKnown = modeFromBogeyDigit(rawpacket[5] ? rawpacket[5] : rawpacket[6], mode, euro);
+        }
 
-        if (mode != lastMode) {
-            globalConfig.rawMode     = mode;
-            globalConfig.mode        = modeTable[mode].mode;
-            globalConfig.defaultMode = modeTable[mode].defaultMode;
+        static uint8_t lastMode = 0xFF;
+        static bool lastEuro = false;
+
+        if (modeKnown ? (mode != lastMode || euro != lastEuro) : lastMode == 0xFF) {
+            if (euro) {
+                // The mode font has no 'u': leave the on-screen mode unknown (0) in Euro, but keep the
+                // K state so a long press toggles K on / off.
+                globalConfig.rawMode     = 0;
+                globalConfig.mode        = mode == 1 ? "EURO K ON" : "EURO K OFF";
+                globalConfig.defaultMode = modeTable[0].defaultMode;
+            } else {
+                globalConfig.rawMode     = mode;
+                globalConfig.mode        = modeTable[mode].mode;
+                globalConfig.defaultMode = modeTable[mode].defaultMode;
+            }
+            globalConfig.euroMode    = euro;
+            globalConfig.euroModeNum = euro ? mode : 0;
             lastMode = mode;
-            needsMode = false;
+            lastEuro = euro;
+            needsMode = !modeKnown;  // keep decoding display packets until a mode is known
         }
     } 
     else if (packetID == 0x43) {
