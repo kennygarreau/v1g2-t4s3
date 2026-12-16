@@ -107,20 +107,33 @@ void processSection_v2(std::vector<uint8_t> packet, uint8_t offset) {
     globalConfig.sections.emplace_back(lowerBound, upperBound);
 }
 
+bool isV1Gen1() {
+    return !softwareRevision.empty() && softwareRevision[0] < '4';
+}
+
 // The V1's mode from the bogey counter image while nothing alerts (bench, V1 Gen1 V3.8945).
 // Segments bit 0 a .. bit 6 g, bit 7 the dot (ignored). USA: A All Bogeys, l Logic, L Advanced Logic.
-// Euro: U / C (custom sweeps) = K on (1), u / c = K off (2). False for any other image.
-static bool modeFromBogeyDigit(uint8_t img, uint8_t& mode, bool& euro) {
+// Euro: U / C (custom sweeps) = K on, u / c = K off. 0 for any other image.
+static uint8_t modeFromBogeyDigit(uint8_t img) {
     switch (img & 0x7F) {
-        case 0x77: mode = MODE_ALL_BOGEYS; euro = false; return true;  // A
-        case 0x18: mode = MODE_LOGIC;      euro = false; return true;  // l
-        case 0x38: mode = MODE_ADVLOGIC;   euro = false; return true;  // L
-        case 0x3E: mode = 1; euro = true; return true;                 // U
-        case 0x1C: mode = 2; euro = true; return true;                 // u
-        case 0x39: mode = 1; euro = true; return true;                 // C
-        case 0x58: mode = 2; euro = true; return true;                 // c
-        default: return false;
+        case 0x77: return MODE_ALL_BOGEYS;         // A
+        case 0x18: return MODE_LOGIC;              // l
+        case 0x38: return MODE_ADVLOGIC;           // L
+        case 0x3E: return MODE_EURO_K_ON;          // U
+        case 0x1C: return MODE_EURO_K_OFF;         // u
+        case 0x39: return MODE_EURO_CUSTOM_K_ON;   // C
+        case 0x58: return MODE_EURO_CUSTOM_K_OFF;  // c
+        default: return 0;
     }
+}
+
+// Signal bars for a V1 Gen1, from its own bar graph (infDisplayData byte 2, one bit per LED).
+// The Gen1 lit 2 to 8 LEDs and never 1 (bench, V3.8945: 03 07 0f 1f 3f 7f ff), so its 7 steps
+// go onto the 6 bars as 2 LEDs = 1 bar ... 7 or 8 LEDs = 6 bars.
+static uint8_t gen1BarsFromBarGraph(uint8_t barGraph) {
+    int leds = __builtin_popcount(barGraph);
+    if (leds == 0) return 0;
+    return std::min(std::max(leds - 1, 1), MAX_BARS);
 }
 
 BandArrowData processBandArrow_v2(uint8_t& bandArrow) {
@@ -435,7 +448,8 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
     int alertTotal = 0, alertsLockedOut = 0;
     // A Gen1 (V3.xxxx) sends 0x01 in the low aux bits of every row (bench, V3.8945), which is not a
     // photo type there. Photo types only come from a Gen2 (V4.xxxx); an unknown version is trusted.
-    const bool photoTypesValid = softwareRevision.empty() || softwareRevision[0] >= '4';
+    const bool gen1 = isV1Gen1();
+    const bool photoTypesValid = !gen1;
 
     for (int i = 0; i < alerts.size(); i++) {
         uint8_t alertIndex = alerts[i][0];
@@ -506,12 +520,14 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
                 muted = true;
             }
 
-            // paint the main signal bar
-            if (rearStrengthVal > frontStrengthVal) {
-                set_var_prioBars(rearStrengthVal);
-            }
-            else {
-                set_var_prioBars(frontStrengthVal);
+            // paint the main signal bar. A Gen1's comes from its own bar graph (decode_v2, 0x31).
+            if (!gen1) {
+                if (rearStrengthVal > frontStrengthVal) {
+                    set_var_prioBars(rearStrengthVal);
+                }
+                else {
+                    set_var_prioBars(frontStrengthVal);
+                }
             }
 
             // paint the frequency of the prio alert
@@ -702,35 +718,28 @@ void PacketDecoder::decode_v2(int lowSpeedThreshold, uint8_t currentSpeed) {
         uint8_t mode = modeBit0 + modeBit1;
         */
 
+        // A Gen1's signal meter is its own bar graph (byte 2). Its alert table carries the strengths
+        // too, but it sends no laser rows, and the bar graph is what the V1 itself shows.
+        if (isV1Gen1() && rawpacket[7] != 0) {
+            set_var_prioBars(gen1BarsFromBarGraph(rawpacket[7]));
+        }
+
         uint8_t mode = ((aux1 >> 2) & 0x03);
-        bool euro = false;
-        bool modeKnown = mode != 0;
-        // A Gen1 sends no mode in aux1. Its mode shows as a letter on the bogey counter while nothing
-        // alerts (bench, V3.8945), so read it there when aux1 has none.
-        if (!modeKnown && rawpacket[7] == 0 && ((bandArrow1 | bandArrow2) & 0x0F) == 0) {
-            modeKnown = modeFromBogeyDigit(rawpacket[5] ? rawpacket[5] : rawpacket[6], mode, euro);
+        // A Gen1 sends aux1 = 00 (bench, V3.8945). Its mode shows as a letter on the bogey counter
+        // while nothing alerts, so read it there when aux1 has none. Mid-alert the last mode stays.
+        if (mode == 0 && rawpacket[7] == 0 && ((bandArrow1 | bandArrow2) & 0x0F) == 0) {
+            mode = modeFromBogeyDigit(rawpacket[5] ? rawpacket[5] : rawpacket[6]);
         }
 
         static uint8_t lastMode = 0xFF;
-        static bool lastEuro = false;
 
-        if (modeKnown ? (mode != lastMode || euro != lastEuro) : lastMode == 0xFF) {
-            if (euro) {
-                // The mode font has no 'u': leave the on-screen mode unknown (0) in Euro, but keep the
-                // K state so a long press toggles K on / off.
-                globalConfig.rawMode     = 0;
-                globalConfig.mode        = mode == 1 ? "EURO K ON" : "EURO K OFF";
-                globalConfig.defaultMode = modeTable[0].defaultMode;
-            } else {
-                globalConfig.rawMode     = mode;
-                globalConfig.mode        = modeTable[mode].mode;
-                globalConfig.defaultMode = modeTable[mode].defaultMode;
-            }
-            globalConfig.euroMode    = euro;
-            globalConfig.euroModeNum = euro ? mode : 0;
+        if (mode != 0 ? mode != lastMode : lastMode == 0xFF) {
+            globalConfig.rawMode     = mode;
+            globalConfig.mode        = modeTable[mode].mode;
+            globalConfig.defaultMode = modeTable[mode].defaultMode;
+            globalConfig.euroMode    = mode >= MODE_EURO_K_ON;
             lastMode = mode;
-            lastEuro = euro;
-            needsMode = !modeKnown;  // keep decoding display packets until a mode is known
+            needsMode = mode == 0;  // keep decoding display packets until a mode is known
         }
     } 
     else if (packetID == 0x43) {
@@ -802,6 +811,7 @@ void PacketDecoder::decode_v2(int lowSpeedThreshold, uint8_t currentSpeed) {
         globalConfig.kuBand        = (userByteZero & 0b10000000) != 0;
 
         globalConfig.euro = (userByteOne & 0b00000001) != 0;
+        globalConfig.gen1Euro = (userByteTwo & 0b00000010) == 0;  // V1 Gen1 only
         globalConfig.kVerifier = (userByteOne & 0b00000010) != 0;
         globalConfig.rearLaser = (userByteOne & 0b00000100) != 0;
         globalConfig.customFreqEnabled = (userByteOne & 0b00001000) != 0;

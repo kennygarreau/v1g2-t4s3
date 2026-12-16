@@ -123,9 +123,41 @@ class ClientCallbacks : public NimBLEClientCallbacks {
   void onConnectFail(NimBLEClient* pClient, int reason) override {
     Serial.printf("%s Connect failed, reason = %d\n", 
       pClient->getPeerAddress().toString().c_str(), reason);
+    // The scan was stopped for this connect: start it again, or nothing would ever connect.
+    NimBLEDevice::getScan()->start(scanTimeMs);
   }
 } clientCallbacks;
   
+// "Use V1C LE" off: a V1G is used when one advertises, and a V1C LE is used when a scan ends
+// without one (a V1 Gen1 has no Bluetooth of its own: the V1C LE is its only way in).
+static bool v1gSeen = false;
+static bool v1cSeen = false;
+static NimBLEAddress v1cAddress;
+
+// Connect to a V1G (V1 Gen2) or a V1C LE (V1connection LE, which also serves a V1 Gen1).
+static bool connectToV1(const NimBLEAddress& address, bool viaV1C) {
+  v1gSeen = false;
+  v1cSeen = false;
+  pClient = NimBLEDevice::getClientByPeerAddress(address);
+  if (!pClient) {
+    pClient = NimBLEDevice::createClient(address);
+    if (!pClient) {
+      Serial.printf("Failed to create client\n");
+      return false;
+    }
+  }
+
+  if (!pClient->connect(true, true, false)) {
+    Serial.println("Failed to connect, deleting client...");
+    NimBLEDevice::deleteClient(pClient);
+    pClient = nullptr;
+    return false;
+  }
+  v1le = viaV1C;
+  pClient->setClientCallbacks(&clientCallbacks, false);
+  return true;
+}
+
 class ScanCallbacks : public NimBLEScanCallbacks {
   void onResult(const NimBLEAdvertisedDevice* advertisedDevice) override {
 
@@ -136,56 +168,39 @@ class ScanCallbacks : public NimBLEScanCallbacks {
       if (deviceName.length() < 3) return;
       std::string devicePrefix = deviceName.substr(0,3);
 
-      bool doBLEConnect = false;
-
       if (devicePrefix == "V1C") {
         Serial.printf("%s found: %s | MAC: %s\n", devicePrefix.c_str(), deviceName.c_str(), deviceAddrStr.c_str());
-        v1le = true;
         if (settings.useV1LE && !bt_connected) {
           Serial.println("Attempting to connect to V1C LE");
           NimBLEDevice::getScan()->stop();
-          doBLEConnect = true;
-
-          pClient = NimBLEDevice::getClientByPeerAddress(advertisedDevice->getAddress());
-          if (!pClient) {
-            pClient = NimBLEDevice::createClient(advertisedDevice->getAddress());
-          }
-        } else {
-          Serial.println("use V1C LE set to false; skipping...");
+          connectToV1(advertisedDevice->getAddress(), true);
+        } else if (!v1cSeen) {
+          Serial.println("V1C LE found; using it if no V1G shows up in this scan");
+          v1cSeen = true;
+          v1cAddress = advertisedDevice->getAddress();
         }
       }
       else if (devicePrefix == "V1G") {
         Serial.printf("%s found: %s | MAC: %s\n", devicePrefix.c_str(), deviceName.c_str(), deviceAddrStr.c_str());
+        v1gSeen = true;
         if (!settings.useV1LE && !bt_connected) {
           Serial.println("Attempting to connect to V1G");
           NimBLEDevice::getScan()->stop();
-          doBLEConnect = true;
-
-          pClient = NimBLEDevice::getClientByPeerAddress(advertisedDevice->getAddress());
-          if (!pClient) {
-            pClient = NimBLEDevice::createClient(advertisedDevice->getAddress());
-            if (!pClient) {
-              Serial.printf("Failed to create client\n");
-              return;
-            }
-          }
+          connectToV1(advertisedDevice->getAddress(), false);
         }
-      }
-
-      if (doBLEConnect && pClient) {
-        if (!pClient->connect(true, true, false)) {
-          Serial.println("Failed to connect, deleting client...");
-          NimBLEDevice::deleteClient(pClient);
-          pClient = nullptr;
-          return;
-        }
-        pClient->setClientCallbacks(&clientCallbacks, false);
       }
     }
   }
 
   void onScanEnd(const NimBLEScanResults& results, int reason) override {
       bt_connected = false;
+      bool useV1C = v1cSeen && !v1gSeen && !settings.useV1LE;
+      v1gSeen = false;
+      v1cSeen = false;
+      if (useV1C) {
+        Serial.println("No V1G found; attempting to connect to V1C LE");
+        if (connectToV1(v1cAddress, true)) return;
+      }
       NimBLEDevice::getScan()->start(scanTimeMs);
   }
 } scanCallbacks;
@@ -292,6 +307,13 @@ static void notifyDisplayCallbackv2(NimBLERemoteCharacteristic* pCharacteristic,
     bool laserShown = length > 9 && ((pData[8] | pData[9]) & 0x01);
     hasAlerts = (pData[7] != 0x00) || laserShown || laserWasShown;  // 0x31: bar graph (byte 7) or laser
     laserWasShown = laserShown;
+    // A Gen1 shows its mode only as the idle bogey counter letter: decode when it changes, so a mode
+    // change made on the V1 itself shows here too.
+    static uint8_t lastIdleDigit = 0;
+    if (!hasAlerts && length > 5 && pData[5] != lastIdleDigit) {
+      lastIdleDigit = pData[5];
+      if (isV1Gen1()) hasAlerts = true;
+    }
     // Idle status packets are not decoded, so pick up the mute indicator clearing here. Muted is the
     // MUTE LED (band image bit 4) or the soft mute (aux0 bit 0).
     if (!hasAlerts && !alertPresent && muted && length > 8 && !(pData[8] & 0x10) &&

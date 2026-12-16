@@ -275,7 +275,7 @@ void loop() {
           Serial.println("Awaiting Version...");
           requestVersion();
         }
-        if (!volumeReceived) {
+        if (!volumeReceived && !isV1Gen1()) {
           Serial.println("Awaiting Volume Settings...");
           requestVolume();
         }
@@ -286,7 +286,9 @@ void loop() {
       }
     }
 
-    if (serialReceived && versionReceived && volumeReceived && userBytesReceived) {
+    // Volume over ESP is a Gen2 feature, and a Gen1's answer to reqCurrentVolume is not known:
+    // don't wait for that reply from a Gen1.
+    if (serialReceived && versionReceived && (volumeReceived || isV1Gen1()) && userBytesReceived) {
       Serial.println("All device information received!");
       configHasRun = true;
       set_var_prio_alert_freq("");

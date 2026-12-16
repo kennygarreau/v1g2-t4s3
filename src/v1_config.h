@@ -188,7 +188,7 @@ struct Config {
     const char* defaultMode;
     uint8_t rawMode;
     bool euroMode;        // the V1 shows a Euro mode letter (U u C c), read from the bogey counter
-    uint8_t euroModeNum;  // Euro: 1 = K on (U C), 2 = K off (u c), 0 = not Euro
+    bool gen1Euro;        // V1 Gen1 user byte 2 bit 1 clear: Euro (bench, V3.8945)
     int mainVolume;
     int mutedVolume;
     int sweepSections;

@@ -75,7 +75,13 @@ enum Band {
 enum Modes {
     MODE_ALL_BOGEYS = 1,
     MODE_LOGIC = 2,
-    MODE_ADVLOGIC = 3
+    MODE_ADVLOGIC = 3,
+    // Euro modes, read from the V1's mode letter (a Gen1 has no mode in aux1). Display only:
+    // in Euro, reqChangeMode 01 = K on and 02 = K off.
+    MODE_EURO_K_ON = 4,         // U
+    MODE_EURO_K_OFF = 5,        // u
+    MODE_EURO_CUSTOM_K_ON = 6,  // C (custom sweeps)
+    MODE_EURO_CUSTOM_K_OFF = 7  // c (custom sweeps)
 };
 
 struct ModeInfo {
@@ -83,12 +89,19 @@ struct ModeInfo {
     const char* defaultMode;
 };
 
-const ModeInfo modeTable[4] = {
+const ModeInfo modeTable[8] = {
     {"Invalid Mode", "I"},
     {"ALL BOGEYS", "A"},
     {"LOGIC", "c"},
-    {"ADV LOGIC", "L"}
+    {"ADV LOGIC", "L"},
+    {"EURO K ON", "U"},
+    {"EURO K OFF", "u"},
+    {"EURO CUSTOM K ON", "C"},
+    {"EURO CUSTOM K OFF", "c"}
 };
+
+// True once the V1 reported a V3.xxxx version (V1 Gen1). Unknown versions count as Gen2.
+bool isV1Gen1();
 
 struct AlertToLog {
     uint16_t freqMhz;

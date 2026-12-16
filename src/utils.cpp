@@ -321,7 +321,7 @@ extern "C" void main_press_handler(lv_event_t * e) {
 
         if (globalConfig.euroMode) {
             // Euro has no Logic modes: reqChangeMode 01 = K on, 02 = K off (bench, Gen1 V3.8945).
-            newMode = globalConfig.euroModeNum == 1 ? 2 : 1;
+            newMode = (globalConfig.rawMode == MODE_EURO_K_ON || globalConfig.rawMode == MODE_EURO_CUSTOM_K_ON) ? 2 : 1;
         } else switch (globalConfig.rawMode) {
             case MODE_ALL_BOGEYS:
                 newMode = MODE_ALL_BOGEYS + 1;
