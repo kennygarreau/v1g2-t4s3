@@ -94,10 +94,10 @@ const ModeInfo modeTable[8] = {
     {"ALL BOGEYS", "A"},
     {"LOGIC", "c"},
     {"ADV LOGIC", "L"},
-    {"EURO K ON", "U"},
+    {"EURO", "U"},
     {"EURO K OFF", "u"},
-    {"EURO CUSTOM K ON", "C"},
-    {"EURO CUSTOM K OFF", "c"}
+    {"CUSTOM", "C"},
+    {"CUSTOM K OFF", "c"}
 };
 
 // True once the V1 reported a V3.xxxx version (V1 Gen1). Unknown versions count as Gen2.
