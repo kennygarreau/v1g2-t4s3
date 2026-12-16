@@ -103,6 +103,23 @@ const ModeInfo modeTable[8] = {
 // True once the V1 reported a V3.xxxx version (V1 Gen1). Unknown versions count as Gen2.
 bool isV1Gen1();
 
+// One decoded respAlertData row (see decodeAlertRow).
+struct AlertRowInfo {
+    uint8_t index, count;
+    uint16_t freqMhz;
+    uint8_t front, rear;
+    Band band;
+    Direction dir;
+    bool priority, junk;
+    uint8_t aux;
+};
+
+// Alert data start: reset on connect, set by the first respAlertData frame. Until then the
+// request is sent again (a busy V1 drops it).
+void noteV1Connected();
+void noteEspFrame(const uint8_t* frame, size_t length);
+bool alertDataStarted();
+
 struct AlertToLog {
     uint16_t freqMhz;
     uint8_t strength;
@@ -193,6 +210,7 @@ public:
     static uint8_t* reqSerialNumber();
     static uint8_t* reqTurnOffMainDisplay(uint8_t mode);
     static uint8_t* reqTurnOnMainDisplay();
+    static uint8_t* reqTurnOffMainDisplayNoIcon();
     static uint8_t* reqBatteryVoltage();
     static uint8_t* reqMuteOff();
     static uint8_t* reqMuteOn();

@@ -24,6 +24,7 @@ void reqVolume();
 void reqBatteryVoltage();
 void requestMute();
 void reqMuteOff();
+void applyV1MainDisplay();
 void queryDeviceInfo(NimBLEClient* pClient);
 void displayReader(NimBLEClient* pClient);
 void onProxyReady();

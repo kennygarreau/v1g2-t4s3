@@ -1757,22 +1757,23 @@ void setupWebServer()
                 preferences.putBool("displayTest", settings.displayTest);
                 isRebootPending = true;
             }
+            const bool oldTurnOffDisplay = settings.turnOffDisplay;
+            const bool oldOnlyDisplayBTIcon = settings.onlyDisplayBTIcon;
             if (doc.containsKey("onlyDisplayBTIcon")) {
                 settings.onlyDisplayBTIcon = doc["onlyDisplayBTIcon"].as<bool>();
                 Serial.println("onlyDisplayBTIcon: " + String(settings.onlyDisplayBTIcon));
                 preferences.putBool("onlyDispBTIcon", settings.onlyDisplayBTIcon);
-                // Skip the write if no V1 is connected (the pointer is null before the first
-                // connect); displayReader() re-sends it on connect when turnOffDisplay is set.
-                // The packet is 8 bytes (2-byte payload + checksum + end byte).
-                if (bt_connected && clientWriteCharacteristic) {
-                    clientWriteCharacteristic->writeValue(
-                        (uint8_t*)Packet::reqTurnOffMainDisplay(settings.onlyDisplayBTIcon ? 0x01 : 0x00), 8, false);
-                }
             }
             if (doc.containsKey("turnOffDisplay")) {
                 settings.turnOffDisplay = doc["turnOffDisplay"].as<bool>();
                 Serial.println("turnOffDisplay: " + String(settings.turnOffDisplay));
                 preferences.putBool("turnOffDisplay", settings.turnOffDisplay);
+            }
+            // Apply a change to the V1 now (displayReader() applies it again on connect). Only on a
+            // change, so saving other settings doesn't turn on a display another app turned off.
+            if (settings.turnOffDisplay != oldTurnOffDisplay ||
+                (settings.turnOffDisplay && settings.onlyDisplayBTIcon != oldOnlyDisplayBTIcon)) {
+                applyV1MainDisplay();
             }
             if (doc.containsKey("unitSystem")) {
                 const char* uStr = doc["unitSystem"];

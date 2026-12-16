@@ -120,6 +120,7 @@ extern "C" void set_var_blankDisplay(bool value) {
 
     preferences.putBool("turnOffDisplay", settings.turnOffDisplay);
     preferences.end();
+    applyV1MainDisplay();
 }
 
 extern "C" bool get_var_dispBTIcon() {
@@ -139,6 +140,7 @@ extern "C" void set_var_dispBTIcon(bool value) {
 
     preferences.putBool("onlyDispBTIcon", settings.onlyDisplayBTIcon);
     preferences.end();
+    if (settings.turnOffDisplay) applyV1MainDisplay();
 }
 
 extern "C" bool get_var_colorBars() {

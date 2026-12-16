@@ -298,6 +298,7 @@ static void notifyDisplayCallbackv2(NimBLERemoteCharacteristic* pCharacteristic,
 
   bool hasAlerts = false;
   uint8_t packetId = pData[3];
+  noteEspFrame(pData, length);
 
   if (packetId == 0x31) {
     // A V1 Gen1 never puts laser in the alert table: laser shows only here, as the laser bit of the
@@ -374,6 +375,7 @@ void displayReader(NimBLEClient* pClient) {
   }
   
   vTaskDelay(pdMS_TO_TICKS(50));
+  noteV1Connected();
   
   if (settings.turnOffDisplay) {
     uint8_t value = settings.onlyDisplayBTIcon ? 0x01 : 0x00;
@@ -520,6 +522,21 @@ void requestMute() {
 void reqMuteOff() {
   if (!settings.displayTest && clientWriteCharacteristic && bt_connected) {
     clientWriteCharacteristic->writeValue((uint8_t*)Packet::reqMuteOff(), 7, false);
+  }
+}
+
+// Turn the V1's own display off or on to match "Turn Off V1 Display" (on-screen "BLANK V1"), right
+// away instead of at the next connect. A Gen1 got reqTurnOffMainDisplay with no data byte from
+// V1connection (bench, V3.8945, 10:41:41): the "keep the BT icon" byte is only sent to a Gen2.
+void applyV1MainDisplay() {
+  if (settings.displayTest || !clientWriteCharacteristic || !bt_connected) return;
+  if (!settings.turnOffDisplay) {
+    clientWriteCharacteristic->writeValue((uint8_t*)Packet::reqTurnOnMainDisplay(), 7, false);
+  } else if (isV1Gen1()) {
+    clientWriteCharacteristic->writeValue((uint8_t*)Packet::reqTurnOffMainDisplayNoIcon(), 7, false);
+  } else {
+    clientWriteCharacteristic->writeValue(
+        (uint8_t*)Packet::reqTurnOffMainDisplay(settings.onlyDisplayBTIcon ? 0x01 : 0x00), 8, false);
   }
 }
 

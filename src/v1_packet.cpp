@@ -136,6 +136,54 @@ static uint8_t gen1BarsFromBarGraph(uint8_t barGraph) {
     return std::min(std::max(leds - 1, 1), MAX_BARS);
 }
 
+// One respAlertData row (payload bytes 0-6). Same layout on a Gen1 (bench, V3.8945) and a Gen2:
+// 0 index (high nibble) / count (low nibble), 1-2 frequency MHz, 3 front and 4 rear strength,
+// 5 band (low 5 bits) + direction (high 3 bits), 6 aux (bit 7 priority, bit 6 junk).
+// band / dir are NONE unless exactly one of their bits is set.
+static AlertRowInfo decodeAlertRow(const uint8_t* row) {
+    AlertRowInfo info = {};
+    info.index = row[0] >> 4;
+    info.count = row[0] & 0x0F;
+    info.freqMhz = static_cast<uint16_t>((row[1] << 8) | row[2]);
+    info.front = row[3];
+    info.rear = row[4];
+    info.aux = row[6];
+    info.priority = (row[6] & 0x80) != 0;
+    info.junk = (row[6] & 0x40) != 0;
+    switch (row[5] & 0x1F) {
+        case 0x01: info.band = BAND_LASER; break;
+        case 0x02: info.band = BAND_KA; break;
+        case 0x04: info.band = BAND_K; break;
+        case 0x08: info.band = BAND_X; break;
+        case 0x10: info.band = BAND_KU; break;
+        default: info.band = BAND_NONE; break;
+    }
+    switch (row[5] & 0xE0) {
+        case 0x20: info.dir = DIR_FRONT; break;
+        case 0x40: info.dir = DIR_SIDE; break;
+        case 0x80: info.dir = DIR_REAR; break;
+        default: info.dir = DIR_NONE; break;
+    }
+    return info;
+}
+
+// The V1 can drop reqStartAlertData: a Gen1 (bench, V3.8945, 10:40:12) answered three of them with
+// infV1Busy and sent no alert table until a fourth one. Any respAlertData frame, even an empty table
+// (Gen1 and Gen2 both send one about every second while idle), shows the alert data is on.
+static std::atomic<bool> alertDataOn{false};
+
+void noteV1Connected() {
+    alertDataOn = false;
+}
+
+void noteEspFrame(const uint8_t* frame, size_t length) {
+    if (length >= 6 && frame[0] == 0xAA && frame[3] == 0x43 && frame[length - 1] == 0xAB) alertDataOn = true;
+}
+
+bool alertDataStarted() {
+    return alertDataOn;
+}
+
 BandArrowData processBandArrow_v2(uint8_t& bandArrow) {
     BandArrowData data = {false};
 
@@ -407,7 +455,6 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
     set_var_photoAlertPresent(false);
     
     const char* dirValue = nullptr;   // Changed from std::string
-    const char* bandValue = nullptr;
     int frontStrengthVal = 0;
     int rearStrengthVal = 0;
     uint16_t freqMhz = 0;
@@ -452,17 +499,16 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
     const bool photoTypesValid = !gen1;
 
     for (int i = 0; i < alerts.size(); i++) {
-        uint8_t alertIndex = alerts[i][0];
-        alertCountValue = alertIndex & 0b00001111;
-        alertIndexValue = (alertIndex & 0b11110000) >> 4;
+        const AlertRowInfo row = decodeAlertRow(alerts[i].data());
+        alertCountValue = row.count;
+        alertIndexValue = row.index;
 
-        uint8_t frontStrength = alerts[i][3];
-        uint8_t rearStrength = alerts[i][4];
-        uint8_t bandArrow = alerts[i][5];
-        uint8_t auxByte = alerts[i][6];
+        uint8_t frontStrength = row.front;
+        uint8_t rearStrength = row.rear;
+        uint8_t auxByte = row.aux;
 
-        priority = (auxByte & 0b10000000) != 0;
-        junkAlert = (auxByte & 0b01000000) != 0;
+        priority = row.priority;
+        junkAlert = row.junk;
 
         uint8_t radarTypeValue = auxByte & 0b00001111;
 
@@ -476,18 +522,13 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
             set_var_photoAlertPresent(true);
         }
 
-        switch (bandArrow & 0b00011111) { // Mask the band bits
-            case 0b00000001: bandValue = "LASER"; bnd = BAND_LASER; break;
-            case 0b00000010: bandValue = "Ka"; bnd = BAND_KA; break;
-            case 0b00000100: bandValue = "K"; bnd = BAND_K; break;
-            case 0b00001000: bandValue = "X"; bnd = BAND_X; break;
-            case 0b00010000: bandValue = "Ku"; bnd = BAND_KU; break;
-        }
-    
-        switch (bandArrow & 0b11100000) { // Mask the direction bits
-            case 0b00100000: dirValue = "FRONT"; dir = DIR_FRONT; break;
-            case 0b01000000: dirValue = "SIDE"; dir = DIR_SIDE; break;
-            case 0b10000000: dirValue = "REAR"; dir = DIR_REAR; break;
+        // An unknown band or direction byte keeps the previous row's, as before.
+        if (row.band != BAND_NONE) bnd = row.band;
+        switch (row.dir) {
+            case DIR_FRONT: dirValue = "FRONT"; dir = DIR_FRONT; break;
+            case DIR_SIDE: dirValue = "SIDE"; dir = DIR_SIDE; break;
+            case DIR_REAR: dirValue = "REAR"; dir = DIR_REAR; break;
+            default: break;
         }
 
         if (bnd == BAND_X && globalConfig.xBand) {
@@ -504,10 +545,7 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
         }
         
         if (bnd != BAND_LASER) {
-            uint8_t freqMSB = alerts[i][1];
-            uint8_t freqLSB = alerts[i][2];
-    
-            freqMhz = combineMSBLSB_v2(freqMSB, freqLSB);
+            freqMhz = row.freqMhz;
             freqGhz = static_cast<float>(freqMhz) / 1000.0f;
         }
 
@@ -1050,6 +1088,14 @@ uint8_t* Packet::constructPacket(uint8_t destID, uint8_t sendID, uint8_t packetI
 
 uint8_t* Packet::reqTurnOffMainDisplay(uint8_t mode) {
     uint8_t payloadData[] = {mode, mode};
+    uint8_t payloadLength = sizeof(payloadData) / sizeof(payloadData[0]);
+    Serial.println("Sending reqTurnOffMainDisplay packet");
+    return constructPacket(DEST_V1, REMOTE_SENDER, PACKET_ID_REQTURNOFFMAINDISPLAY, const_cast<uint8_t*>(payloadData), payloadLength, packet);
+}
+
+// reqTurnOffMainDisplay without the BT icon byte, as V1connection sends it to a Gen1.
+uint8_t* Packet::reqTurnOffMainDisplayNoIcon() {
+    uint8_t payloadData[] = {0x01};
     uint8_t payloadLength = sizeof(payloadData) / sizeof(payloadData[0]);
     Serial.println("Sending reqTurnOffMainDisplay packet");
     return constructPacket(DEST_V1, REMOTE_SENDER, PACKET_ID_REQTURNOFFMAINDISPLAY, const_cast<uint8_t*>(payloadData), payloadLength, packet);
