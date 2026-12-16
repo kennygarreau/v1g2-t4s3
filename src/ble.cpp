@@ -136,7 +136,7 @@ class ScanCallbacks : public NimBLEScanCallbacks {
       if (deviceName.length() < 3) return;
       std::string devicePrefix = deviceName.substr(0,3);
 
-      bool doBLEConnect;
+      bool doBLEConnect = false;
 
       if (devicePrefix == "V1C") {
         Serial.printf("%s found: %s | MAC: %s\n", devicePrefix.c_str(), deviceName.c_str(), deviceAddrStr.c_str());
@@ -285,9 +285,17 @@ static void notifyDisplayCallbackv2(NimBLERemoteCharacteristic* pCharacteristic,
   uint8_t packetId = pData[3];
 
   if (packetId == 0x31) {
-    hasAlerts = (pData[7] != 0x00);  // 0x31: check byte 7
-    // Idle status packets are not decoded, so pick up the mute indicator clearing here.
-    if (!hasAlerts && !alertPresent && muted && length > 8 && !(pData[8] & 0x10)) set_var_muted(false);
+    // A V1 Gen1 never puts laser in the alert table: laser shows only here, as the laser bit of the
+    // band image. Decode those packets, and the first one after the laser goes, so the decoder can
+    // start and end the laser alert.
+    static bool laserWasShown = false;
+    bool laserShown = length > 9 && ((pData[8] | pData[9]) & 0x01);
+    hasAlerts = (pData[7] != 0x00) || laserShown || laserWasShown;  // 0x31: bar graph (byte 7) or laser
+    laserWasShown = laserShown;
+    // Idle status packets are not decoded, so pick up the mute indicator clearing here. Muted is the
+    // MUTE LED (band image bit 4) or the soft mute (aux0 bit 0).
+    if (!hasAlerts && !alertPresent && muted && length > 8 && !(pData[8] & 0x10) &&
+        !(length > 10 && (pData[10] & 0x01))) set_var_muted(false);
   } 
   else if (packetId == 0x43) {
     hasAlerts = (pData[5] & 0x0F) != 0; // Low nibble is the alert count.

@@ -417,7 +417,10 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
     // Store mode plays made-up alerts: they may be muted, but must not teach or refresh lockouts.
     const bool realAlerts = !settings.displayTest;
     int alertTotal = 0, alertsLockedOut = 0;
-    
+    // A Gen1 (V3.xxxx) sends 0x01 in the low aux bits of every row (bench, V3.8945), which is not a
+    // photo type there. Photo types only come from a Gen2 (V4.xxxx); an unknown version is trusted.
+    const bool photoTypesValid = softwareRevision.empty() || softwareRevision[0] >= '4';
+
     for (int i = 0; i < alerts.size(); i++) {
         uint8_t alertIndex = alerts[i][0];
         alertCountValue = alertIndex & 0b00001111;
@@ -438,7 +441,7 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
                 ? PhotoRadarTypeNames[radarTypeValue]
                 : "Unknown";
 
-        if (strlen(radarTypeName) > 1) {
+        if (photoTypesValid && strlen(radarTypeName) > 1) {
             set_var_photoType(radarTypeName);
             set_var_photoAlertPresent(true);
         }
@@ -656,9 +659,25 @@ void PacketDecoder::decode_v2(int lowSpeedThreshold, uint8_t currentSpeed) {
         BandArrowData arrow1Data = processBandArrow_v2(bandArrow1);
         BandArrowData arrow2Data = processBandArrow_v2(bandArrow2);
 
+        bool softMute = (aux0 & 0b00000001) ? 1 : 0;
+        // Muted = the MUTE LED (band image bit 4, also lit by the V1's own auto mutes) or the soft
+        // mute (aux0 bit 0: the V1's button or reqMuteOn; bench-verified on Gen1 V3.8945 and Gen2).
+        arrow1Data.muteIndicator = arrow1Data.muteIndicator || softMute;
+
         compareBandArrows(arrow1Data, arrow2Data);
 
-        bool softMute = (aux0 & 0b00000001) ? 1 : 0;
+        // A V1 Gen1 sends no alert table rows for laser (bench, V3.8945): laser shows only in this
+        // display data, so let it start the alert and end it when no band is lit any more. On a Gen2
+        // the alert table reports laser as well; this only starts the alert a packet earlier.
+        static bool displayLaser = false;
+        if (arrow1Data.laser || arrow2Data.laser) {
+            displayLaser = true;
+            alertPresent = true;
+            noteAlertTableActive();
+        } else if (displayLaser) {
+            displayLaser = false;
+            if (((bandArrow1 | bandArrow2) & 0x0F) == 0) noteAlertTableEmpty();
+        }
         uint8_t mutedReason = (aux1 & 0b00010000) ? 1 : 0;
 
         /*
