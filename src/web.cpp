@@ -1371,7 +1371,8 @@ void setupWebServer()
         JsonDocument jsonDoc;
 
         jsonDoc["manufacturer"] = manufacturerName;
-        jsonDoc["model"] = modelNumber;
+        const bool gen1 = isV1Gen1();
+        jsonDoc["model"] = gen1 ? "Valentine One Gen1" : modelNumber;
         jsonDoc["serial"] = serialNumber;
         jsonDoc["softwareVersion"] = softwareRevision;
 
@@ -1382,39 +1383,45 @@ void setupWebServer()
         configJson["K Band"] = globalConfig.kBand ? "On" : "Off";
         configJson["Ka Band"] = globalConfig.kaBand ? "On" : "Off";
         configJson["Laser"] = globalConfig.laserBand ? "On" : "Off";
-        configJson["Mute to"] = globalConfig.muteTo;
-        configJson["Bogey-Lock Loud after muting"] = globalConfig.bogeyLockLoud ? "On" : "Off";
-        configJson["X and K Rear Mute in Logic Modes"] = globalConfig.rearMute ? "Off" : "On";
-        configJson["Ku Band"] = globalConfig.kuBand ? "Off" : "On";
+        if (gen1) {
+            // A Gen1's user bytes share only the band bits with a Gen2. Euro is byte 2 bit 1, clear
+            // = Euro (bench, V3.8945). The rest is Gen2 only or not verified, so it is left out.
+            configJson["Euro Mode"] = globalConfig.gen1Euro ? "On" : "Off";
+        } else {
+            configJson["Mute to"] = globalConfig.muteTo;
+            configJson["Bogey-Lock Loud after muting"] = globalConfig.bogeyLockLoud ? "On" : "Off";
+            configJson["X and K Rear Mute in Logic Modes"] = globalConfig.rearMute ? "Off" : "On";
+            configJson["Ku Band"] = globalConfig.kuBand ? "Off" : "On";
 
-        // User Byte 1
-        configJson["Euro Mode"] = globalConfig.euro ? "Off" : "On";
-        configJson["K-Verifier"] = globalConfig.kVerifier ? "On" : "Off";
-        configJson["Rear Laser"] = globalConfig.rearLaser ? "On" : "Off";
-        configJson["Custom Frequencies"] = globalConfig.customFreqEnabled ? "Disabled" : "Enabled";
-        configJson["Ka Always Priority Alert"] = globalConfig.kaAlwaysPrio ? "Off" : "On";
-        configJson["Fast Laser Detection"] = globalConfig.fastLaserDetection ? "On" : "Off";
-        configJson["Ka Sensitivity"] = globalConfig.kaSensitivity;
+            // User Byte 1
+            configJson["Euro Mode"] = globalConfig.euro ? "Off" : "On";
+            configJson["K-Verifier"] = globalConfig.kVerifier ? "On" : "Off";
+            configJson["Rear Laser"] = globalConfig.rearLaser ? "On" : "Off";
+            configJson["Custom Frequencies"] = globalConfig.customFreqEnabled ? "Disabled" : "Enabled";
+            configJson["Ka Always Priority Alert"] = globalConfig.kaAlwaysPrio ? "Off" : "On";
+            configJson["Fast Laser Detection"] = globalConfig.fastLaserDetection ? "On" : "Off";
+            configJson["Ka Sensitivity"] = globalConfig.kaSensitivity;
 
-        // User Byte 2
-        configJson["Startup Sequence"] = globalConfig.startupSequence ? "On" : "Off";
-        configJson["Resting Display"] = globalConfig.restingDisplay ? "On" : "Off";
-        configJson["BSM Plus"] = globalConfig.bsmPlus ? "Off" : "On";
-        configJson["Auto Mute"] = globalConfig.autoMute;
-        configJson["K Sensitivity"] = globalConfig.kSensitivity;
+            // User Byte 2
+            configJson["Startup Sequence"] = globalConfig.startupSequence ? "On" : "Off";
+            configJson["Resting Display"] = globalConfig.restingDisplay ? "On" : "Off";
+            configJson["BSM Plus"] = globalConfig.bsmPlus ? "Off" : "On";
+            configJson["Auto Mute"] = globalConfig.autoMute;
+            configJson["K Sensitivity"] = globalConfig.kSensitivity;
 
-        // User Byte 3
-        configJson["X Sensitivity"] = globalConfig.xSensitivity;
-        configJson["MRCT Photo"] = globalConfig.mrctPhoto ? "Off" : "On";
-        configJson["DriveSafe 3D Photo"] = globalConfig.driveSafe3dPhoto ? "Off" : "On";
-        configJson["DriveSafe 3DHD Photo"] = globalConfig.driveSafe3dHdPhoto ? "Off" : "On";
-        configJson["Redflex Halo Photo"] = globalConfig.redflexHaloPhoto ? "Off" : "On";
-        configJson["Redflex NK7 Photo"] = globalConfig.redflexNK7Photo ? "Off" : "On";
-        configJson["Ekin Photo"] = globalConfig.ekinPhoto ? "Off" : "On";
-        configJson["Photo Verifier"] = globalConfig.photoVerifier ? "Off" : "On";
+            // User Byte 3
+            configJson["X Sensitivity"] = globalConfig.xSensitivity;
+            configJson["MRCT Photo"] = globalConfig.mrctPhoto ? "Off" : "On";
+            configJson["DriveSafe 3D Photo"] = globalConfig.driveSafe3dPhoto ? "Off" : "On";
+            configJson["DriveSafe 3DHD Photo"] = globalConfig.driveSafe3dHdPhoto ? "Off" : "On";
+            configJson["Redflex Halo Photo"] = globalConfig.redflexHaloPhoto ? "Off" : "On";
+            configJson["Redflex NK7 Photo"] = globalConfig.redflexNK7Photo ? "Off" : "On";
+            configJson["Ekin Photo"] = globalConfig.ekinPhoto ? "Off" : "On";
+            configJson["Photo Verifier"] = globalConfig.photoVerifier ? "Off" : "On";
         
-        configJson["Main Volume"] = globalConfig.mainVolume;
-        configJson["Muted Volume"] = globalConfig.mutedVolume;
+            configJson["Main Volume"] = globalConfig.mainVolume;
+            configJson["Muted Volume"] = globalConfig.mutedVolume;
+        }
 
         JsonObject sweepSettingsJson = jsonDoc.createNestedObject("sweepSettings");
         // TODO: any use for this outside of the internal logic?
@@ -1876,22 +1883,23 @@ void setupWebServer()
                 preferences.putBool("displayTest", settings.displayTest);
                 isRebootPending = true;
             }
+            const bool oldTurnOffDisplay = settings.turnOffDisplay;
+            const bool oldOnlyDisplayBTIcon = settings.onlyDisplayBTIcon;
             if (doc.containsKey("onlyDisplayBTIcon")) {
                 settings.onlyDisplayBTIcon = doc["onlyDisplayBTIcon"].as<bool>();
                 Serial.println("onlyDisplayBTIcon: " + String(settings.onlyDisplayBTIcon));
                 preferences.putBool("onlyDispBTIcon", settings.onlyDisplayBTIcon);
-                // Skip the write if no V1 is connected (the pointer is null before the first
-                // connect); displayReader() re-sends it on connect when turnOffDisplay is set.
-                // The packet is 8 bytes (2-byte payload + checksum + end byte).
-                if (bt_connected && clientWriteCharacteristic) {
-                    clientWriteCharacteristic->writeValue(
-                        (uint8_t*)Packet::reqTurnOffMainDisplay(settings.onlyDisplayBTIcon ? 0x01 : 0x00), 8, false);
-                }
             }
             if (doc.containsKey("turnOffDisplay")) {
                 settings.turnOffDisplay = doc["turnOffDisplay"].as<bool>();
                 Serial.println("turnOffDisplay: " + String(settings.turnOffDisplay));
                 preferences.putBool("turnOffDisplay", settings.turnOffDisplay);
+            }
+            // Apply a change to the V1 now (displayReader() applies it again on connect). Only on a
+            // change, so saving other settings doesn't turn on a display another app turned off.
+            if (settings.turnOffDisplay != oldTurnOffDisplay ||
+                (settings.turnOffDisplay && settings.onlyDisplayBTIcon != oldOnlyDisplayBTIcon)) {
+                applyV1MainDisplay();
             }
             if (doc.containsKey("unitSystem")) {
                 const char* uStr = doc["unitSystem"];

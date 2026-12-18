@@ -1001,8 +1001,9 @@ void tick_screen_main() {
         }
     
         static int lastAlertCount = -1;
-        // Alert present = show the bogey counter, hide the mode + custom freq indicator
-        if (alertPresent && useDefault && (lastAlertCount != alertCount)) {
+        // Alert present = show the bogey counter, hide the mode + custom freq indicator. A count of
+        // 0 is no bogey: the mode letter stays rather than a big 0.
+        if (alertPresent && useDefault && (lastAlertCount != alertCount) && (laserAlert || alertCount > 0)) {
             if (laserAlert) {
                 LV_LOG_INFO("update UI to LASER alert");
                 lv_obj_add_flag(objects.default_mode, LV_OBJ_FLAG_HIDDEN);
@@ -1069,6 +1070,25 @@ void tick_screen_main() {
                 }
 
                 lastAlertCount = -1;
+        }
+        // Default mode display off: the mode name in the upper left while nothing alerts (the photo
+        // type uses that row during an alert). Nothing drew it before, so no mode showed at all.
+        else if (!useDefault) {
+            static uint8_t shown_raw = 0xFF;
+            if (alertPresent) {
+                if (!lv_obj_has_flag(objects.mode_type, LV_OBJ_FLAG_HIDDEN)) {
+                    lv_obj_add_flag(objects.mode_type, LV_OBJ_FLAG_HIDDEN);
+                }
+            } else if (new_val != shown_raw || lv_obj_has_flag(objects.mode_type, LV_OBJ_FLAG_HIDDEN)) {
+                lv_label_set_text(objects.mode_type, get_var_logicmode(false));
+                lv_obj_clear_flag(objects.mode_type, LV_OBJ_FLAG_HIDDEN);
+                shown_raw = new_val;
+            }
+            lv_obj_t *letter_objs[] = {objects.default_mode, overlay, objects.custom_freq_en};
+            for (int i = 0; i < 3; i++) {
+                if (!lv_obj_has_flag(letter_objs[i], LV_OBJ_FLAG_HIDDEN)) lv_obj_add_flag(letter_objs[i], LV_OBJ_FLAG_HIDDEN);
+            }
+            cur_raw = 0;  // redraw the letter if the setting is turned back on
         }
     }
 }

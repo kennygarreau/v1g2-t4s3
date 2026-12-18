@@ -264,6 +264,12 @@ void loop() {
     //Serial.printf("Uptime: %u | Loops executed: %d\n", stats.uptime, loopCounter); // uncomment for loop profiling
     getDeviceStats();
 
+    // A busy V1 drops reqStartAlertData (a Gen1 needed four on the bench): ask again until the
+    // first alert table arrives. Without it no radar alert ever shows.
+    if (bt_connected && clientWriteCharacteristic && !bleInit && !settings.displayTest && !alertDataStarted()) {
+      clientWriteCharacteristic->writeValue((uint8_t*)Packet::reqStartAlertData(), 7, false);
+    }
+
     // This will obtain the User-defined settings (eg. disabling certain bands)
     if (!configHasRun && !settings.displayTest) {
       if (bt_connected && clientWriteCharacteristic) {
@@ -275,7 +281,7 @@ void loop() {
           Serial.println("Awaiting Version...");
           requestVersion();
         }
-        if (!volumeReceived) {
+        if (!volumeReceived && !isV1Gen1()) {
           Serial.println("Awaiting Volume Settings...");
           requestVolume();
         }
@@ -286,9 +292,14 @@ void loop() {
       }
     }
 
-    if (serialReceived && versionReceived && volumeReceived && userBytesReceived) {
+    // Volume over ESP is a Gen2 feature, and a Gen1's answer to reqCurrentVolume is not known:
+    // don't wait for that reply from a Gen1.
+    if (serialReceived && versionReceived && (volumeReceived || isV1Gen1()) && userBytesReceived) {
       Serial.println("All device information received!");
       configHasRun = true;
+      // The display-off request on connect went out before the version was known: send a Gen1
+      // the form it takes.
+      if (settings.turnOffDisplay && isV1Gen1()) applyV1MainDisplay();
       set_var_prio_alert_freq("");
 
       if (!v1le) {
