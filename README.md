@@ -107,7 +107,7 @@ The *5 minutes* Learning Time is for trying it out; a few hours keeps one trip p
 
 # Screen layouts
 
-The **Layout** page in the web interface moves and resizes what's on the main screen, changes fonts and hides elements, with no reboot or flashing. Pick a built-in layout or write your own in JSON; the page shows a screenshot of the display after each change. See [docs/LAYOUTS.md](docs/LAYOUTS.md).
+The **Layout** page in the web interface moves and resizes what's on the main screen, changes fonts and hides elements, with no reboot or flashing. Pick a built-in layout or write your own in JSON, and preview it with a sample alert, in landscape or portrait, before you use it. Every layout has a portrait arrangement, used when Screen Orientation is set to portrait. See [docs/LAYOUTS.md](docs/LAYOUTS.md).
 
 # Picking a case
 

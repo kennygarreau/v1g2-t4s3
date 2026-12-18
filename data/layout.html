@@ -10,7 +10,7 @@
     <style>
         .layout-grid { display:grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap:16px; margin-bottom:16px; }
         @media (max-width: 900px) { .layout-grid { grid-template-columns: 1fr; } }
-        #screen { width:100%; max-width:600px; aspect-ratio: 4 / 3; background:#000; border:1px solid var(--border); border-radius:6px; image-rendering: pixelated; display:block; }
+        #screen { max-width:100%; max-height:600px; width:auto; height:auto; background:#000; border:1px solid var(--border); border-radius:6px; display:block; }
         #layoutJson { width:100%; min-height:420px; box-sizing:border-box; background:var(--surface2); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:10px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:12px; line-height:1.45; resize:vertical; }
         .row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:10px; }
         .muted { font-size:12px; color:var(--text-muted); }
@@ -41,12 +41,20 @@
     <div class="container">
         <div class="layout-grid">
             <div class="card">
-                <div class="card-title">Display</div>
+                <div class="card-title">Preview</div>
                 <canvas id="screen" width="600" height="450"></canvas>
                 <div class="row">
-                    <button type="button" class="btn btn-ghost" id="shotBtn">Refresh Screenshot</button>
-                    <span class="muted" id="shotStatus">What the display shows right now.</span>
+                    <select id="orientation" style="width:auto;">
+                        <option value="landscape">Landscape</option>
+                        <option value="portrait">Portrait</option>
+                    </select>
+                    <button type="button" class="btn btn-ghost" id="shotBtn">Show Display</button>
+                    <span class="muted" id="shotStatus"></span>
                 </div>
+                <p class="muted">
+                    A preview draws a sample alert with the layout, without changing the display.
+                    Show Display shows what the display shows right now.
+                </p>
             </div>
 
             <div class="card">
@@ -59,9 +67,17 @@
                     <button type="button" class="btn btn-primary" id="useBtn">Use This Layout</button>
                 </div>
                 <div class="messages" id="useMessages"></div>
+                <div id="orientNote" class="messages" hidden>
+                    <div class="msg-warn" id="orientText"></div>
+                    <div class="row">
+                        <button type="button" class="btn btn-ghost" id="rotateBtn"></button>
+                    </div>
+                </div>
                 <p class="muted" style="margin-top:16px;">
-                    A layout moves, resizes and restyles what's on the main screen. It changes the screen
-                    right away, with no reboot or flashing. Custom is your own layout, edited below.
+                    Choosing a layout previews it; Use This Layout puts it on the display, right away, with
+                    no reboot or flashing. Custom is your own layout, edited below. Each layout has a
+                    landscape and a portrait arrangement: the display uses the one that matches its
+                    Screen Orientation setting.
                 </p>
             </div>
         </div>
@@ -70,11 +86,14 @@
             <div class="card-title">Custom Layout</div>
             <p class="muted" style="margin-top:0;">
                 List only what you change: anything you leave out stays where Standard puts it.
-                Positions are in pixels from the element's container (the screen is 600 x 450).
-                "Start from Standard" fills in every setting with its current value.
+                Positions are in pixels from the element's container. <code>elements</code> is the
+                landscape screen (600 x 450); <code>portrait</code> &rarr; <code>elements</code> changes the
+                built-in portrait arrangement (450 x 600). "Start from Standard" fills in both.
+                Preview shows your changes before you save them.
             </p>
             <textarea id="layoutJson" spellcheck="false"></textarea>
             <div class="row">
+                <button type="button" class="btn btn-ghost" id="previewBtn">Preview</button>
                 <button type="button" class="btn btn-primary" id="saveBtn">Save and Apply</button>
                 <button type="button" class="btn btn-ghost" id="standardBtn">Start from Standard</button>
                 <button type="button" class="btn btn-ghost" id="loadBtn">Load Saved Custom</button>

@@ -1708,6 +1708,9 @@ void setupWebServer()
     server.on("/api/layout", HTTP_GET, [](AsyncWebServerRequest *request) {
         JsonDocument doc;
         layoutDescribe(doc.to<JsonObject>());
+        // The Screen Orientation setting (0-3), for the page's rotate button. "orientation" in the reply is
+        // what the display uses now; this one can differ until the restart after changing it.
+        doc["displayOrientation"] = settings.displayOrientation;
         AsyncResponseStream *response = request->beginResponseStream("application/json");
         response->addHeader("Cache-Control", "no-store");
         serializeJson(doc, *response);
@@ -1752,6 +1755,37 @@ void setupWebServer()
     layoutHandler->setMethod(HTTP_POST);
     layoutHandler->setMaxContentLength(12288);
     server.addHandler(layoutHandler);
+
+    // Preview: {"id": "<preset id>" | "custom"} or {"layout": {...}}, and "orientation": "landscape" |
+    // "portrait". A made-up alert is drawn with it off screen; fetch it from GET /api/screenshot.
+    auto *previewHandler = new AsyncCallbackJsonWebHandler("/api/layout-preview",
+        [](AsyncWebServerRequest *request, JsonVariant &json) {
+            JsonDocument reply;
+            JsonArray errors = reply["errors"].to<JsonArray>();
+            JsonArray warnings = reply["warnings"].to<JsonArray>();
+            JsonObject body = json.as<JsonObject>();
+            String id = body["id"] | "";
+            String orientation = body["orientation"] | "landscape";
+            JsonDocument stored;
+            JsonVariantConst layout = body["layout"];
+
+            if (body.isNull()) errors.add("expected a JSON object");
+            else if (orientation != "landscape" && orientation != "portrait") errors.add("orientation is landscape or portrait");
+            else if (layout.isNull() && id.isEmpty()) errors.add("send id or layout");
+            else if (layout.isNull() && !layoutLoadForPreview(id, stored)) errors.add("unknown layout: " + id);
+            if (layout.isNull()) layout = stored.as<JsonVariantConst>();
+            if (errors.size() == 0) layoutValidate(layout, errors, warnings);
+            if (errors.size() == 0) layoutRequestPreview(layout, orientation == "portrait");
+
+            reply["ok"] = errors.size() == 0;
+            AsyncResponseStream *response = request->beginResponseStream("application/json");
+            response->setCode(errors.size() == 0 ? 202 : 400);
+            serializeJson(reply, *response);
+            request->send(response);
+        });
+    previewHandler->setMethod(HTTP_POST);
+    previewHandler->setMaxContentLength(12288);
+    server.addHandler(previewHandler);
 
     // Screenshot of the active screen: POST asks for one (taken on the next loop), GET fetches it
     // (202 while it's being taken). Encoding in screen_layout.cpp.

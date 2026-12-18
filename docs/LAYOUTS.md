@@ -3,10 +3,13 @@
 The **Layout** page (in the web interface's menu) changes where things go on the main screen, how big
 they are and which font they use. Changes take effect right away: no reboot and no flashing.
 
-- **Screen Layout** picks the layout: Standard (the built-in screen), another built-in one, or Custom.
-- **Custom Layout** is your own, written in JSON. **Save and Apply** saves it on the display and
-  switches to it.
-- **Display** shows a screenshot of what the display shows right now. It's taken again after every change.
+- **Screen Layout** picks the layout: Standard (the built-in screen), Mirrored, Clean (no alert table),
+  or Custom. Choosing one previews it; **Use This Layout** puts it on the display.
+- **Custom Layout** is your own, written in JSON. **Preview** shows it without saving; **Save and
+  Apply** saves it on the display and switches to it.
+- **Preview** draws a sample alert (a Ka photo radar alert, with two more in the alert table) with a
+  layout, in landscape or portrait, without changing the display. **Show Display** shows what the
+  display shows right now.
 
 If a layout goes wrong, choose **Standard** and **Use This Layout**: your custom layout stays saved.
 
@@ -30,9 +33,30 @@ setting from your layout puts that element back.
 **Start from Standard** fills the editor with every element and its current setting, which is the
 easiest place to start. Keep what you change and delete the rest.
 
-The screen is 600 x 450. Positions are in pixels from the top left of the element's container,
+The screen is 600 x 450 in landscape. Positions are in pixels from the top left of the element's container,
 unless `align` says to count from somewhere else (for example `"align": "top_right"` with `"x": -10`
 puts the element 10 pixels in from the right edge).
+
+### Portrait
+
+With Screen Orientation set to a portrait setting (Configuration page), the screen is 450 x 600 and a
+layout's `elements` don't apply: they're landscape positions. Portrait starts from a built-in portrait
+arrangement instead (the bogey counter, arrows and bars across the top, the frequency under them, the
+alert table and the photo radar icon at the bottom), and a layout changes it with its `portrait`
+section:
+
+```json
+{
+  "version": 1,
+  "elements": { "alertTable": { "visible": false } },
+  "portrait": {
+    "elements": { "alertTable": { "visible": false }, "frequency": { "y": 400 } }
+  }
+}
+```
+
+**Start from Standard** includes what the built-in portrait arrangement sets. Only the main screen
+has a portrait arrangement: the settings screens are still drawn for landscape.
 
 ### Settings
 
@@ -98,11 +122,14 @@ range, is listed under "Skipped", and the rest of the layout is applied.
 
 ## For developers
 
-- Firmware: `src/screen_layout.cpp`. Built-in layouts are the `PRESETS` table there; Standard is
-  whatever `create_screen_main()` in `src/ui/screens.c` builds.
+- Firmware: `src/screen_layout.cpp`. Built-in layouts are the `PRESETS` table there, and the portrait
+  arrangement is `PORTRAIT_BASE`; Standard is whatever `create_screen_main()` in `src/ui/screens.c`
+  builds. Previews use a second copy of that screen, built on first use and never shown.
 - The custom layout is `/layout.json` on the display's file system, at most 8 KB. The chosen layout is
   the `layout` key in the `settings` preferences.
 - API: `GET /api/layout` (layouts, fonts, the Standard values); `POST /api/layout` with
-  `{"active": "<id>" | "custom", "layout": {...}}`, either or both; `POST /api/screenshot` takes a
+  `{"active": "<id>" | "custom", "layout": {...}}`, either or both; `POST /api/layout-preview` with
+  `{"id": "<id>" | "custom"}` or `{"layout": {...}}`, and `"orientation": "landscape" | "portrait"`,
+  draws a preview; `POST /api/screenshot` takes a
   screenshot on the next loop and `GET /api/screenshot` fetches it (202 until it's ready). The
   screenshot format is described in `screen_layout.cpp`.

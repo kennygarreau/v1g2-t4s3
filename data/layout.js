@@ -62,6 +62,11 @@ async function loadState() {
     state.presets.forEach(p => select.add(new Option(p.name, p.id)));
     select.add(new Option(state.custom ? 'Custom' : 'Custom (none saved yet)', 'custom'));
     select.value = state.active;
+    if (!loadState.done) {
+        $('orientation').value = state.orientation === 'portrait' ? 'portrait' : 'landscape';
+        loadState.done = true;
+    }
+    updateOrientationNote();
 
     if (!$('layoutJson').value.trim()) {
         $('layoutJson').value = state.custom ? JSON.stringify(state.custom, null, 2) : '';
@@ -133,25 +138,130 @@ function drawScreenshot(buf) {
     ctx.putImageData(img, 0, 0);
 }
 
-async function takeScreenshot() {
+// Waits for the screenshot the display is taking (POST /api/screenshot or /api/layout-preview) and draws it.
+async function fetchShot(what) {
     const status = $('shotStatus');
-    status.textContent = 'Taking a screenshot…';
+    for (let i = 0; i < 30; i++) {
+        await sleep(i === 0 ? 250 : 400);
+        const r = await fetch('/api/screenshot', { cache: 'no-store' });
+        if (r.status === 202) continue;
+        if (!r.ok) throw new Error('the display answered ' + r.status);
+        drawScreenshot(await r.arrayBuffer());
+        status.textContent = what;
+        return;
+    }
+    throw new Error('timed out');
+}
+
+let shotSeq = 0;  // a newer request wins
+
+async function showDisplay() {
+    const seq = ++shotSeq;
+    $('shotStatus').textContent = 'Taking a screenshot…';
     try {
         await fetch('/api/screenshot', { method: 'POST' });
-        for (let i = 0; i < 30; i++) {
-            await sleep(i === 0 ? 300 : 500);
-            const r = await fetch('/api/screenshot', { cache: 'no-store' });
-            if (r.status === 202) continue;
-            if (!r.ok) throw new Error('the display answered ' + r.status);
-            const buf = await r.arrayBuffer();
-            drawScreenshot(buf);
-            status.textContent = 'Taken ' + new Date().toLocaleTimeString() + ' (' + Math.round(buf.byteLength / 1024) + ' KB).';
-            return;
-        }
-        throw new Error('timed out');
+        if (seq === shotSeq) await fetchShot('The display, ' + new Date().toLocaleTimeString() + '.');
     } catch (e) {
-        status.textContent = 'Screenshot failed: ' + e.message;
+        if (seq === shotSeq) $('shotStatus').textContent = 'Screenshot failed: ' + e.message;
     }
+}
+
+// what: {id} or {layout}; label says what it is.
+async function preview(what, label, messagesEl) {
+    const seq = ++shotSeq;
+    const orientation = $('orientation').value;
+    $('shotStatus').textContent = 'Drawing the preview…';
+    try {
+        const r = await fetch('/api/layout-preview', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(Object.assign({ orientation }, what)),
+        });
+        const reply = await r.json();
+        if (messagesEl) showMessages(messagesEl, reply.errors, reply.warnings);
+        if (!reply.ok) throw new Error((reply.errors || []).join('; '));
+        if (seq === shotSeq) await fetchShot('Preview: ' + label + ', ' + orientation + '.');
+    } catch (e) {
+        if (seq === shotSeq) $('shotStatus').textContent = 'Preview failed: ' + e.message;
+    }
+}
+
+let lastPreview = null;  // redrawn when the orientation changes
+
+// Screen Orientation values (Configuration page): 0 landscape, plug at the bottom; 1 portrait, plug on the
+// left; 2 landscape, plug on top; 3 portrait, plug on the right. Rotating keeps the same pair.
+const ROTATED = { 0: 1, 1: 0, 2: 3, 3: 2 };
+const PLUG = { 0: 'plug at the bottom', 1: 'plug on the left', 2: 'plug on top', 3: 'plug on the right' };
+
+// The preview can show either orientation, but the display uses the one its Screen Orientation is set to.
+function updateOrientationNote() {
+    const want = $('orientation').value, have = state && state.orientation;
+    const note = $('orientNote');
+    note.hidden = !have || want === have;
+    if (note.hidden) return;
+    const target = ROTATED[state.displayOrientation] ?? (want === 'portrait' ? 1 : 0);
+    $('orientText').textContent = `The display is in ${have}, so Use This Layout changes its ${have} ` +
+        `arrangement. To see the ${want} one on the display, rotate it: the display restarts, about 15 seconds.`;
+    $('rotateBtn').textContent = `Rotate Display to ${want === 'portrait' ? 'Portrait' : 'Landscape'} (${PLUG[target]})`;
+    $('rotateBtn').dataset.target = target;
+}
+
+async function rotateDisplay() {
+    const want = $('orientation').value;
+    const target = Number($('rotateBtn').dataset.target);
+    if (!confirm(`Rotate the display to ${want} (${PLUG[target]})? It restarts.`)) return;
+    $('rotateBtn').disabled = true;
+    $('orientText').textContent = 'Rotating: the display is restarting…';
+    try {
+        const r = await fetch('/updateSettings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ displayOrientation: target }),
+        });
+        if (!r.ok) throw new Error('the display answered ' + r.status);
+        await sleep(5000);
+        for (let i = 0; i < 40; i++) {
+            try {
+                const s = await (await fetch('/api/layout', { cache: 'no-store' })).json();
+                if (s.orientation === want) {
+                    await loadState();
+                    showMessages($('useMessages'), [], [], `The display is in ${want} now.`);
+                    lastPreview = null;
+                    showDisplay();
+                    return;
+                }
+            } catch (e) { /* still restarting */ }
+            await sleep(1500);
+        }
+        throw new Error('it did not come back in ' + want + ' within a minute');
+    } catch (e) {
+        $('orientText').textContent = 'Rotating failed: ' + e.message;
+    } finally {
+        $('rotateBtn').disabled = false;
+    }
+}
+
+function previewSelected() {
+    const select = $('layoutSelect');
+    const id = select.value;
+    if (id === 'custom' && !state.custom) {
+        $('shotStatus').textContent = 'No custom layout is saved yet.';
+        return;
+    }
+    lastPreview = () => preview({ id }, select.options[select.selectedIndex].text, null);
+    lastPreview();
+}
+
+function previewEditor() {
+    let layout;
+    try {
+        layout = JSON.parse($('layoutJson').value || '{}');
+    } catch (e) {
+        showMessages($('saveMessages'), ['Not valid JSON: ' + e.message]);
+        return;
+    }
+    lastPreview = () => preview({ layout }, 'the editor (not saved)', $('saveMessages'));
+    lastPreview();
 }
 
 async function postLayout(body, messagesEl, okText) {
@@ -165,8 +275,7 @@ async function postLayout(body, messagesEl, okText) {
         showMessages(messagesEl, reply.errors, reply.warnings, reply.ok ? okText : '');
         if (reply.ok) {
             await loadState();
-            await sleep(400);
-            takeScreenshot();
+            previewSelected();
         }
         return reply.ok;
     } catch (e) {
@@ -176,9 +285,16 @@ async function postLayout(body, messagesEl, okText) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    loadState().then(takeScreenshot).catch(e => showMessages($('useMessages'), ['Could not load layouts: ' + e.message]));
+    loadState().then(previewSelected).catch(e => showMessages($('useMessages'), ['Could not load layouts: ' + e.message]));
 
-    $('shotBtn').addEventListener('click', takeScreenshot);
+    $('shotBtn').addEventListener('click', () => { lastPreview = null; showDisplay(); });
+    $('layoutSelect').addEventListener('change', previewSelected);
+    $('orientation').addEventListener('change', () => {
+        updateOrientationNote();
+        if (lastPreview) lastPreview(); else showDisplay();
+    });
+    $('rotateBtn').addEventListener('click', rotateDisplay);
+    $('previewBtn').addEventListener('click', previewEditor);
 
     $('useBtn').addEventListener('click', () => {
         const id = $('layoutSelect').value;

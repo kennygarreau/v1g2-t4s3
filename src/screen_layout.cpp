@@ -1,24 +1,37 @@
-// Main screen layouts and screenshots. See screen_layout.h and docs/LAYOUTS.md.
+// Main screen layouts, previews and screenshots. See screen_layout.h and docs/LAYOUTS.md.
 //
 // A layout never builds the screen: create_screen_main() does that, as before. At boot layoutBegin() notes
 // where every element is (the built-in "standard" layout), and applying a layout puts every element back
 // there first and then moves what the layout names. So a layout only has to list what it changes, and
 // taking a setting out of a layout takes it back to the built-in one.
 //
+// Portrait: the screen is built for 600 x 450. When the display is portrait (450 x 600) the screen is
+// resized to it, the built-in portrait arrangement (PORTRAIT_BASE) goes on top of Standard, and then the
+// layout's own "portrait" section. A layout's "elements" are for landscape only.
+//
 // Only position, size, font, image scale and visibility are set here. Colours and showing and hiding
 // stay with the screen code (tick_screen_main() and friends), which never moves anything, so the two
 // don't fight. "visible": false sets the element's opacity to 0, which the screen code never touches.
+//
+// Previews: a second copy of the main screen, built on first use and never shown, holds a made-up alert.
+// A layout is applied to it and it is snapshotted, so a layout can be seen before it's used, in either
+// orientation, without touching the display or the alert logic (logs, lockouts).
 #include "screen_layout.h"
 
 #include <LittleFS.h>
 #include <Preferences.h>
 #include <atomic>
 #include <mutex>
+#include <string>
 #include "esp_heap_caps.h"
 #include "lvgl.h"
 #include "ui/actions.h"
+#include "ui/blinking.h"
 #include "ui/fonts.h"
+#include "ui/images.h"
 #include "ui/screens.h"
+
+extern "C" bool get_var_colorBars();  // utils.cpp: the Color Bars setting
 
 namespace {
 
@@ -26,6 +39,7 @@ const char *LAYOUT_FILE = "/layout.json";
 const size_t MAX_LAYOUT_FILE = 8192;
 const int COORD_LIMIT = 1000;
 const size_t MAX_WARNINGS = 24;
+const lv_coord_t LANDSCAPE_W = 600, LANDSCAPE_H = 450;
 
 // Layout documents go in PSRAM: internal RAM is the scarce kind on this board.
 struct PsramAllocator : ArduinoJson::Allocator {
@@ -76,10 +90,18 @@ struct Box {
     bool visible = true;
 };
 
+// The objects a layout acts on: the live main screen, or the preview copy.
+struct Target {
+    objects_t *o;
+    lv_obj_t **bars, **rows, **rowArrows;
+};
+
+typedef lv_obj_t *objects_t::*Member;
+
 struct Element {
     const char *name;
-    lv_obj_t **obj;
-    lv_obj_t **twin;  // moved and styled with obj (the black overlay drawn over the mode letter)
+    Member obj;
+    Member twin;  // moved and styled with obj (the black overlay drawn over the mode letter)
     Kind kind;
     Box saved;
 };
@@ -87,31 +109,32 @@ struct Element {
 // x and y are relative to the element's container: bandInfo holds the bogey counter and band labels,
 // arrows the three big arrows, alertTable its rows, signalBars the bars.
 Element ELEMENTS[] = {
-    {"frequency", &objects.prioalertfreq, nullptr, LABEL},
-    {"statusIcons", &objects.status_icon_container, nullptr, PANEL},
-    {"photoType", &objects.photo_type, nullptr, LABEL},
-    {"photoIcon", &objects.photo_image, nullptr, IMAGE},
-    {"modeName", &objects.mode_type, nullptr, LABEL},
-    {"modeLetter", &objects.default_mode, &objects.overlay_mode, LABEL},
-    {"customFreqDot", &objects.custom_freq_en, nullptr, LABEL},
-    {"alertTable", &objects.alert_table, nullptr, PANEL},
-    {"signalBars", &objects.prio_bar_container, nullptr, PANEL},
-    {"arrows", &objects.arrow_container, nullptr, PANEL},
-    {"arrowFront", &objects.front_arrow, nullptr, IMAGE},
-    {"arrowSide", &objects.side_arrow, nullptr, IMAGE},
-    {"arrowRear", &objects.rear_arrow, nullptr, IMAGE},
-    {"bandInfo", &objects.alert_info_container, nullptr, PANEL},
-    {"bogeyCount", &objects.bogey_count, nullptr, LABEL},
-    {"bandKa", &objects.band_ka, nullptr, LABEL},
-    {"bandK", &objects.band_k, nullptr, LABEL},
-    {"bandX", &objects.band_x, nullptr, LABEL},
+    {"frequency", &objects_t::prioalertfreq, nullptr, LABEL},
+    {"statusIcons", &objects_t::status_icon_container, nullptr, PANEL},
+    {"photoType", &objects_t::photo_type, nullptr, LABEL},
+    {"photoIcon", &objects_t::photo_image, nullptr, IMAGE},
+    {"modeName", &objects_t::mode_type, nullptr, LABEL},
+    {"modeLetter", &objects_t::default_mode, &objects_t::overlay_mode, LABEL},
+    {"customFreqDot", &objects_t::custom_freq_en, nullptr, LABEL},
+    {"alertTable", &objects_t::alert_table, nullptr, PANEL},
+    {"signalBars", &objects_t::prio_bar_container, nullptr, PANEL},
+    {"arrows", &objects_t::arrow_container, nullptr, PANEL},
+    {"arrowFront", &objects_t::front_arrow, nullptr, IMAGE},
+    {"arrowSide", &objects_t::side_arrow, nullptr, IMAGE},
+    {"arrowRear", &objects_t::rear_arrow, nullptr, IMAGE},
+    {"bandInfo", &objects_t::alert_info_container, nullptr, PANEL},
+    {"bogeyCount", &objects_t::bogey_count, nullptr, LABEL},
+    {"bandKa", &objects_t::band_ka, nullptr, LABEL},
+    {"bandK", &objects_t::band_k, nullptr, LABEL},
+    {"bandX", &objects_t::band_x, nullptr, LABEL},
 };
 
 // Repeated items: item i is at (x + i * dx, y + i * dy). Bar 0 is the weakest (the bottom one by default).
+enum SeriesId : uint8_t { BARS, ROWS, ROW_ARROWS };
 struct Series {
     const char *element;  // the element whose settings hold this series
     const char *key;
-    lv_obj_t **items;
+    SeriesId id;
     int count;
     Kind kind;
     Box saved;
@@ -119,20 +142,40 @@ struct Series {
 };
 
 Series SERIES[] = {
-    {"signalBars", "bars", signal_bars, MAX_BARS, PANEL},
-    {"alertTable", "rows", alert_rows, MAX_ALERT_ROWS, LABEL},
-    {"alertTable", "rowArrows", alert_directions, MAX_ALERT_ROWS, IMAGE},
+    {"signalBars", "bars", BARS, MAX_BARS, PANEL},
+    {"alertTable", "rows", ROWS, MAX_ALERT_ROWS, LABEL},
+    {"alertTable", "rowArrows", ROW_ARROWS, MAX_ALERT_ROWS, IMAGE},
 };
+
+lv_obj_t **seriesItems(const Target &t, SeriesId id) {
+    return id == BARS ? t.bars : id == ROWS ? t.rows : t.rowArrows;
+}
 
 // The status icons sit in a row (right to left) in statusIcons, which also takes:
 // "gap" (space between icons, negative overlaps them) and "iconScale" (percent).
-lv_obj_t **const STATUS_ICONS[] = {
-    &objects.bt_logo, &objects.bt_proxy_logo, &objects.wifi_logo, &objects.wifi_local_logo,
-    &objects.wifi_localConnected, &objects.nav_logo_enabled, &objects.nav_logo_disabled, &objects.mute_logo,
+const Member STATUS_ICONS[] = {
+    &objects_t::bt_logo, &objects_t::bt_proxy_logo, &objects_t::wifi_logo, &objects_t::wifi_local_logo,
+    &objects_t::wifi_localConnected, &objects_t::nav_logo_enabled, &objects_t::nav_logo_disabled, &objects_t::mute_logo,
 };
 lv_coord_t savedIconGap = 0;
-lv_coord_t screenW = 0, screenH = 0;  // noted at boot: the web task doesn't touch LVGL
 uint16_t savedIconZoom = LV_IMG_ZOOM_NONE;
+lv_coord_t displayW = LANDSCAPE_W, displayH = LANDSCAPE_H;  // noted at boot: the web task doesn't touch LVGL
+
+// The built-in portrait arrangement (450 x 600), on top of Standard; a layout's "portrait" section goes on
+// top of this. Checked with previews.
+const char *PORTRAIT_BASE = R"({"elements":{
+    "photoType":{"x":20,"y":52},
+    "bandInfo":{"x":10,"y":90},
+    "arrows":{"align":"top_mid","x":15,"y":90},
+    "signalBars":{"x":352,"y":100},
+    "frequency":{"x":50,"y":335},
+    "photoIcon":{"x":355,"y":490},
+    "alertTable":{"x":10,"y":450,"w":330,"h":145,
+        "rows":{"x":45,"y":2,"dy":34,"font":"alarmclock_32"},
+        "rowArrows":{"x":-4,"y":4,"dy":34,"scale":70}},
+    "modeLetter":{"x":17,"y":470},
+    "customFreqDot":{"x":60,"y":470}
+}})";
 
 struct Preset { const char *id; const char *name; const char *json; };
 // Checked with screenshots in display test mode (alerts with and without the table, photo radar).
@@ -145,7 +188,7 @@ const Preset PRESETS[] = {
     // No alert table: the arrows in the middle, the bars mirrored to the right of them.
     {"clean", "Clean (no alert table)",
      R"({"version":1,"name":"Clean","elements":{"alertTable":{"visible":false},"arrows":{"x":0},)"
-     R"("signalBars":{"x":438}}})"},
+     R"("signalBars":{"x":438}},"portrait":{"elements":{"alertTable":{"visible":false}}}})"},
 };
 
 std::atomic<bool> captured{false};
@@ -156,8 +199,7 @@ std::atomic<bool> applyRequested{false};
 // Collects what a layout can't use. Applying and checking walk a layout the same way, so the page's
 // warnings are exactly what applying it skips.
 struct Walk {
-    bool apply;
-    JsonArray warnings;  // may be null (applying at boot)
+    JsonArray warnings;  // null when applying: then they go to the serial log
     size_t count = 0;
 
     void warn(const String &path, const char *problem) {
@@ -261,42 +303,51 @@ Box captureBox(lv_obj_t *obj, Kind kind) {
     return box;
 }
 
-// Walks a whole layout. With walk.apply set it moves the screen; without, it only checks.
-void walkLayout(JsonObjectConst layout, Walk &walk) {
-    JsonObjectConst elements = layout["elements"];
+// A list of element settings, and what to put in front of names in warnings.
+struct Section { JsonObjectConst elements; const char *prefix; };
 
-    // Names the layout uses that aren't elements.
-    for (JsonPairConst kv : elements) {
+// Names a section uses that aren't elements.
+void checkNames(const Section &section, Walk &walk) {
+    for (JsonPairConst kv : section.elements) {
+        String path = String(section.prefix) + kv.key().c_str();
         bool known = false;
         for (const Element &e : ELEMENTS) if (strcmp(e.name, kv.key().c_str()) == 0) { known = true; break; }
-        if (!known) walk.warn(kv.key().c_str(), "unknown element");
-        else if (!kv.value().is<JsonObjectConst>()) walk.warn(kv.key().c_str(), "expected an object");
+        if (!known) walk.warn(path, "unknown element");
+        else if (!kv.value().is<JsonObjectConst>()) walk.warn(path, "expected an object");
     }
+}
+
+// Reads the sections in order, each on top of the last, and applies the result to target (when given).
+void walkSections(const Section *sections, size_t n, Walk &walk, const Target *target) {
+    for (size_t i = 0; i < n; i++) checkNames(sections[i], walk);
 
     for (Element &e : ELEMENTS) {
         Box box = e.saved;
-        JsonObjectConst spec = elements[e.name];
         lv_coord_t gap = savedIconGap;
         uint16_t iconZoom = savedIconZoom;
-        bool isStatus = strcmp(e.name, "statusIcons") == 0;
+        const bool isStatus = strcmp(e.name, "statusIcons") == 0;
 
-        for (JsonPairConst kv : spec) {
-            const char *key = kv.key().c_str();
-            String path = String(e.name) + "." + key;
-            if (readBoxKey(key, kv.value(), e.kind, false, box, path, walk)) continue;
-            if (isStatus && !strcmp(key, "gap")) { readCoord(kv.value(), gap, path, walk); continue; }
-            if (isStatus && !strcmp(key, "iconScale")) { readScale(kv.value(), iconZoom, path, walk); continue; }
-            bool isSeries = false;
-            for (const Series &s : SERIES) if (!strcmp(s.element, e.name) && !strcmp(s.key, key)) isSeries = true;
-            if (!isSeries) walk.warn(path, "not a setting of this element");
+        for (size_t i = 0; i < n; i++) {
+            JsonObjectConst spec = sections[i].elements[e.name];
+            for (JsonPairConst kv : spec) {
+                const char *key = kv.key().c_str();
+                String path = String(sections[i].prefix) + e.name + "." + key;
+                if (readBoxKey(key, kv.value(), e.kind, false, box, path, walk)) continue;
+                if (isStatus && !strcmp(key, "gap")) { readCoord(kv.value(), gap, path, walk); continue; }
+                if (isStatus && !strcmp(key, "iconScale")) { readScale(kv.value(), iconZoom, path, walk); continue; }
+                bool isSeries = false;
+                for (const Series &s : SERIES) if (!strcmp(s.element, e.name) && !strcmp(s.key, key)) isSeries = true;
+                if (!isSeries) walk.warn(path, "not a setting of this element");
+            }
         }
 
-        if (walk.apply) {
-            applyBox(*e.obj, box, e.kind, false);
-            if (e.twin) applyBox(*e.twin, box, e.kind, false);
-            if (isStatus) {
-                lv_obj_set_style_pad_column(*e.obj, gap, LV_PART_MAIN | LV_STATE_DEFAULT);
-                for (lv_obj_t **icon : STATUS_ICONS) if (*icon) lv_img_set_zoom(*icon, iconZoom);
+        if (target) {
+            lv_obj_t *obj = target->o->*e.obj;
+            applyBox(obj, box, e.kind, false);
+            if (e.twin) applyBox(target->o->*e.twin, box, e.kind, false);
+            if (isStatus && obj) {
+                lv_obj_set_style_pad_column(obj, gap, LV_PART_MAIN | LV_STATE_DEFAULT);
+                for (Member icon : STATUS_ICONS) if (target->o->*icon) lv_img_set_zoom(target->o->*icon, iconZoom);
             }
         }
     }
@@ -304,25 +355,57 @@ void walkLayout(JsonObjectConst layout, Walk &walk) {
     for (Series &s : SERIES) {
         Box box = s.saved;
         lv_coord_t dx = s.dx, dy = s.dy;
-        JsonObjectConst spec = elements[s.element][s.key];
-        if (!elements[s.element][s.key].isNull() && spec.isNull())
-            walk.warn(String(s.element) + "." + s.key, "expected an object");
-        for (JsonPairConst kv : spec) {
-            const char *key = kv.key().c_str();
-            String path = String(s.element) + "." + s.key + "." + key;
-            if (readBoxKey(key, kv.value(), s.kind, true, box, path, walk)) continue;
-            if (!strcmp(key, "dx")) readCoord(kv.value(), dx, path, walk);
-            else if (!strcmp(key, "dy")) readCoord(kv.value(), dy, path, walk);
-            else walk.warn(path, "not a setting of this series");
+        for (size_t i = 0; i < n; i++) {
+            JsonVariantConst raw = sections[i].elements[s.element][s.key];
+            String base = String(sections[i].prefix) + s.element + "." + s.key;
+            if (!raw.isNull() && !raw.is<JsonObjectConst>()) walk.warn(base, "expected an object");
+            for (JsonPairConst kv : raw.as<JsonObjectConst>()) {
+                const char *key = kv.key().c_str();
+                String path = base + "." + key;
+                if (readBoxKey(key, kv.value(), s.kind, true, box, path, walk)) continue;
+                if (!strcmp(key, "dx")) readCoord(kv.value(), dx, path, walk);
+                else if (!strcmp(key, "dy")) readCoord(kv.value(), dy, path, walk);
+                else walk.warn(path, "not a setting of this series");
+            }
         }
-        if (walk.apply) {
+        if (target) {
+            lv_obj_t **items = seriesItems(*target, s.id);
             for (int i = 0; i < s.count; i++) {
                 Box item = box;
                 item.x = box.x + i * dx;
                 item.y = box.y + i * dy;
-                applyBox(s.items[i], item, s.kind, true);
+                applyBox(items[i], item, s.kind, true);
             }
         }
+    }
+}
+
+// LVGL 8 doesn't resize screens (lv_obj_set_size() leaves an object without a parent alone): a screen
+// keeps the display's size from when it was made. The preview screen is drawn in either orientation, so
+// set its area directly; applying a layout then aligns every element on it again.
+void setScreenSize(lv_obj_t *screen, lv_coord_t w, lv_coord_t h) {
+    if (lv_obj_get_width(screen) == w && lv_obj_get_height(screen) == h) return;
+    lv_area_set(&screen->coords, 0, 0, w - 1, h - 1);
+    lv_obj_invalidate(screen);
+}
+
+// Puts a layout on a screen of the given size: landscape from Standard and the layout's elements,
+// portrait from Standard, the built-in portrait arrangement and the layout's portrait section.
+void applyLayout(const Target &target, JsonObjectConst layout, lv_coord_t w, lv_coord_t h, Walk &walk) {
+    setScreenSize(target.o->main, w, h);
+    // The main screen never scrolls: without this, an element hanging over an edge draws a scrollbar.
+    lv_obj_clear_flag(target.o->main, LV_OBJ_FLAG_SCROLLABLE);
+    if (h > w) {
+        JsonDocument base(&psramAllocator);
+        deserializeJson(base, PORTRAIT_BASE);
+        const Section sections[] = {
+            {base["elements"].as<JsonObjectConst>(), "built-in portrait: "},
+            {layout["portrait"]["elements"].as<JsonObjectConst>(), "portrait."},
+        };
+        walkSections(sections, 2, walk, &target);
+    } else {
+        const Section sections[] = {{layout["elements"].as<JsonObjectConst>(), ""}};
+        walkSections(sections, 1, walk, &target);
     }
 }
 
@@ -338,27 +421,28 @@ bool layoutShapeOk(JsonVariantConst layout, String &error) {
     if (!version.isNull() && version.as<int>() != 1) { error = "\"version\" must be 1"; return false; }
     JsonVariantConst elements = layout["elements"];
     if (!elements.isNull() && !elements.is<JsonObjectConst>()) { error = "\"elements\" must be an object"; return false; }
+    JsonVariantConst portrait = layout["portrait"];
+    if (!portrait.isNull() && !portrait.is<JsonObjectConst>()) { error = "\"portrait\" must be an object"; return false; }
+    JsonVariantConst portraitElements = portrait["elements"];
+    if (!portraitElements.isNull() && !portraitElements.is<JsonObjectConst>()) {
+        error = "\"portrait.elements\" must be an object";
+        return false;
+    }
     return true;
 }
 
-void applyActiveLayout() {
-    String id = layoutActive();
-    JsonDocument doc(&psramAllocator);
+// Reads a layout by id ("custom" is the file) into doc. Anything unusable becomes Standard ({}).
+void loadLayout(const String &id, JsonDocument &doc) {
     DeserializationError err;
     if (id == "custom") {
         File f = LittleFS.open(LAYOUT_FILE, "r");
-        if (!f || f.size() > MAX_LAYOUT_FILE) {
-            Serial.println("[layout] custom layout missing or too big, using standard");
-            err = deserializeJson(doc, "{}");
-        } else {
-            err = deserializeJson(doc, f);
-        }
+        if (!f || f.size() > MAX_LAYOUT_FILE) err = DeserializationError::InvalidInput;
+        else err = deserializeJson(doc, f);
         if (f) f.close();
     } else {
         const Preset *p = presetById(id);
         err = deserializeJson(doc, p ? p->json : "{}");
     }
-
     String shapeError;
     if (err || !layoutShapeOk(doc.as<JsonVariantConst>(), shapeError)) {
         Serial.printf("[layout] %s layout not usable (%s), using standard\n", id.c_str(),
@@ -366,12 +450,130 @@ void applyActiveLayout() {
         doc.clear();
         doc.to<JsonObject>();
     }
+}
 
-    Walk walk{true, JsonArray()};
+Target liveTarget() { return {&objects, signal_bars, alert_rows, alert_directions}; }
+
+void applyActiveLayout() {
+    String id = layoutActive();
+    JsonDocument doc(&psramAllocator);
+    loadLayout(id, doc);
+    Walk walk{JsonArray()};
     unsigned long start = millis();
-    walkLayout(doc.as<JsonObjectConst>(), walk);
+    applyLayout(liveTarget(), doc.as<JsonObjectConst>(), displayW, displayH, walk);
     lv_obj_invalidate(objects.main);
-    Serial.printf("[layout] applied %s (%u skipped) in %lu ms\n", id.c_str(), (unsigned)walk.count, millis() - start);
+    Serial.printf("[layout] applied %s (%s, %u skipped) in %lu ms\n", id.c_str(),
+                  displayH > displayW ? "portrait" : "landscape", (unsigned)walk.count, millis() - start);
+}
+
+// ---- previews ----
+
+objects_t previewObjects;
+lv_obj_t *previewBars[MAX_BARS], *previewRows[MAX_ALERT_ROWS], *previewRowArrows[MAX_ALERT_ROWS];
+bool previewBuilt = false;
+
+// create_screen_main() fills in the globals (objects, the bar and row arrays, the blinking list): build a
+// second screen with it, keep what it made, and put the live screen's back.
+void buildPreview() {
+    objects_t live = objects;
+    lv_obj_t *bars[MAX_BARS], *rows[MAX_ALERT_ROWS], *rowArrows[MAX_ALERT_ROWS], *blinks[MAX_BLINK_IMAGES];
+    memcpy(bars, signal_bars, sizeof bars);
+    memcpy(rows, alert_rows, sizeof rows);
+    memcpy(rowArrows, alert_directions, sizeof rowArrows);
+    memcpy(blinks, blink_images, sizeof blinks);
+
+    create_screen_main();
+
+    previewObjects = objects;
+    memcpy(previewBars, signal_bars, sizeof previewBars);
+    memcpy(previewRows, alert_rows, sizeof previewRows);
+    memcpy(previewRowArrows, alert_directions, sizeof previewRowArrows);
+
+    objects = live;
+    memcpy(signal_bars, bars, sizeof bars);
+    memcpy(alert_rows, rows, sizeof rows);
+    memcpy(alert_directions, rowArrows, sizeof rowArrows);
+    memcpy(blink_images, blinks, sizeof blinks);
+    previewBuilt = true;
+}
+
+void showObj(lv_obj_t *obj, bool show) {
+    if (!obj) return;
+    if (show) lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+}
+
+// The made-up alert: Ka 34.700 photo radar ahead and behind, strength 5 of 6, three bogeys, two more
+// alerts in the table. Everything a layout can place shows, except the idle-only mode name and letter.
+void fillPreview() {
+    objects_t &p = previewObjects;
+    lv_label_set_text(p.prioalertfreq, "34.700");
+    lv_obj_set_style_text_color(p.prioalertfreq, lv_color_hex(default_color), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_label_set_text(p.bogey_count, "3");
+    showObj(p.bogey_count, true);
+    showObj(p.band_ka, true);
+    showObj(p.band_k, true);
+    showObj(p.band_x, true);
+    showObj(p.front_arrow, true);
+    showObj(p.side_arrow, false);
+    showObj(p.rear_arrow, true);
+    for (int i = 0; i < MAX_BARS; i++) {
+        const uint32_t color = get_var_colorBars() ? get_bar_color(i) : default_color;
+        lv_obj_set_style_bg_color(previewBars[i], lv_color_hex(color), LV_PART_MAIN | LV_STATE_DEFAULT);
+        showObj(previewBars[i], i < 5);
+    }
+    static const char *const freqs[] = {"24.150", "10.525"};
+    static const lv_img_dsc_t *const arrows[] = {&img_small_arrow_front, &img_small_arrow_rear};
+    showObj(p.alert_table, true);
+    for (int i = 0; i < MAX_ALERT_ROWS; i++) {
+        const bool used = i < 2;
+        if (used) {
+            lv_label_set_text(previewRows[i], freqs[i]);
+            lv_img_set_src(previewRowArrows[i], arrows[i]);
+        }
+        showObj(previewRows[i], used);
+        showObj(previewRowArrows[i], used);
+    }
+    lv_label_set_text(p.photo_type, "DRIVESAFE TYPE 2");
+    showObj(p.photo_type, true);
+    showObj(p.photo_image, true);
+    for (lv_obj_t *obj : {p.mode_type, p.default_mode, p.overlay_mode, p.custom_freq_en}) showObj(obj, false);
+    for (Member icon : STATUS_ICONS) showObj(p.*icon, false);
+    showObj(p.bt_logo, true);
+    showObj(p.wifi_logo, true);
+}
+
+std::mutex previewMutex;
+std::string previewLayout;  // the layout to preview, as JSON (from the web task)
+bool previewPortrait = false;
+
+// Renders the preview screen for the requested layout; returns the screen to snapshot.
+lv_obj_t *preparePreview() {
+    std::string json;
+    bool portrait;
+    {
+        std::lock_guard<std::mutex> lock(previewMutex);
+        json = previewLayout;
+        portrait = previewPortrait;
+    }
+    if (!previewBuilt) {
+        unsigned long start = millis();
+        buildPreview();
+        Serial.printf("[layout] preview screen built in %lu ms\n", millis() - start);
+    }
+    fillPreview();
+    JsonDocument doc(&psramAllocator);
+    String shapeError;
+    if (deserializeJson(doc, json) || !layoutShapeOk(doc.as<JsonVariantConst>(), shapeError)) {
+        doc.clear();
+        doc.to<JsonObject>();
+    }
+    Walk walk{JsonArray()};
+    Target target{&previewObjects, previewBars, previewRows, previewRowArrows};
+    applyLayout(target, doc.as<JsonObjectConst>(), portrait ? LANDSCAPE_H : LANDSCAPE_W,
+                portrait ? LANDSCAPE_W : LANDSCAPE_H, walk);
+    lv_obj_update_layout(previewObjects.main);
+    return previewObjects.main;
 }
 
 }  // namespace
@@ -379,17 +581,18 @@ void applyActiveLayout() {
 // ---- layouts: public ----
 
 void layoutBegin() {
-    for (Element &e : ELEMENTS) e.saved = captureBox(*e.obj, e.kind);
+    for (Element &e : ELEMENTS) e.saved = captureBox(objects.*e.obj, e.kind);
+    Target live = liveTarget();
     for (Series &s : SERIES) {
-        s.saved = captureBox(s.items[0], s.kind);
-        if (s.count > 1 && s.items[1]) {
-            s.dx = lv_obj_get_style_x(s.items[1], LV_PART_MAIN) - s.saved.x;
-            s.dy = lv_obj_get_style_y(s.items[1], LV_PART_MAIN) - s.saved.y;
+        lv_obj_t **items = seriesItems(live, s.id);
+        s.saved = captureBox(items[0], s.kind);
+        if (s.count > 1 && items[1]) {
+            s.dx = lv_obj_get_style_x(items[1], LV_PART_MAIN) - s.saved.x;
+            s.dy = lv_obj_get_style_y(items[1], LV_PART_MAIN) - s.saved.y;
         }
     }
-    lv_obj_update_layout(objects.main);
-    screenW = lv_obj_get_width(objects.main);
-    screenH = lv_obj_get_height(objects.main);
+    displayW = lv_disp_get_hor_res(NULL);
+    displayH = lv_disp_get_ver_res(NULL);
     savedIconGap = lv_obj_get_style_pad_column(objects.status_icon_container, LV_PART_MAIN);
     savedIconZoom = objects.bt_logo ? lv_img_get_zoom(objects.bt_logo) : LV_IMG_ZOOM_NONE;
     captured = true;
@@ -438,17 +641,33 @@ bool layoutValidate(JsonVariantConst layout, JsonArray errors, JsonArray warning
     if (measureJson(layout) > MAX_LAYOUT_FILE) { errors.add("a layout can be at most 8 KB"); return false; }
     for (JsonPairConst kv : layout.as<JsonObjectConst>()) {
         const char *key = kv.key().c_str();
-        if (strcmp(key, "version") && strcmp(key, "name") && strcmp(key, "elements"))
-            warnings.add(String(key) + ": unknown key (a layout has version, name and elements)");
+        if (strcmp(key, "version") && strcmp(key, "name") && strcmp(key, "elements") && strcmp(key, "portrait"))
+            warnings.add(String(key) + ": unknown key (a layout has version, name, elements and portrait)");
     }
-    Walk walk{false, warnings};
-    walkLayout(layout.as<JsonObjectConst>(), walk);
+    for (JsonPairConst kv : layout["portrait"].as<JsonObjectConst>()) {
+        if (strcmp(kv.key().c_str(), "elements"))
+            warnings.add(String("portrait.") + kv.key().c_str() + ": unknown key (portrait has elements)");
+    }
+    Walk walk{warnings};
+    // Each section on its own, so every mistake is reported once, with where it is.
+    const Section landscape[] = {{layout["elements"].as<JsonObjectConst>(), ""}};
+    walkSections(landscape, 1, walk, nullptr);
+    const Section portrait[] = {{layout["portrait"]["elements"].as<JsonObjectConst>(), "portrait."}};
+    walkSections(portrait, 1, walk, nullptr);
     if (walk.count > MAX_WARNINGS) warnings.add(String(walk.count - MAX_WARNINGS) + " more");
+    return true;
+}
+
+bool layoutLoadForPreview(const String &id, JsonDocument &doc) {
+    if (id != "custom" && !presetById(id)) return false;
+    if (id == "custom" && !layoutHasCustom()) return false;
+    loadLayout(id, doc);
     return true;
 }
 
 void layoutDescribe(JsonObject out) {
     out["active"] = layoutActive();
+    out["orientation"] = displayH > displayW ? "portrait" : "landscape";
 
     JsonArray presets = out["presets"].to<JsonArray>();
     for (const Preset &p : PRESETS) {
@@ -478,8 +697,8 @@ void layoutDescribe(JsonObject out) {
 
     // The built-in positions, written out as a layout: the starting point for your own.
     if (!captured) return;
-    out["screen"]["w"] = screenW;
-    out["screen"]["h"] = screenH;
+    out["screen"]["w"] = displayW;
+    out["screen"]["h"] = displayH;
     JsonObject standard = out["standard"].to<JsonObject>();
     standard["version"] = 1;
     standard["name"] = "Standard";
@@ -510,6 +729,10 @@ void layoutDescribe(JsonObject out) {
         o["dx"] = s.dx;
         o["dy"] = s.dy;
     }
+    // Portrait: what the built-in portrait arrangement changes (everything else is as in landscape).
+    JsonDocument portrait;
+    deserializeJson(portrait, PORTRAIT_BASE);
+    standard["portrait"] = portrait;
 }
 
 // ---- screenshots ----
@@ -523,6 +746,8 @@ void layoutDescribe(JsonObject out) {
 namespace {
 std::mutex shotMutex;
 std::atomic<int> shotState{SCREENSHOT_NONE};
+std::atomic<bool> shotIsPreview{false};
+std::atomic<uint32_t> shotRequests{0};  // a request during a shot makes it go round again
 uint8_t *shotData = nullptr;
 size_t shotLength = 0;
 int shotReaders = 0;
@@ -559,12 +784,26 @@ size_t encodeScreenshot(const uint16_t *px, uint16_t w, uint16_t h, uint8_t *out
 }  // namespace
 
 void screenshotRequest() {
-    int expected = shotState.load();
-    if (expected != SCREENSHOT_PENDING) shotState = SCREENSHOT_PENDING;
+    shotIsPreview = false;
+    shotRequests++;
+    shotState = SCREENSHOT_PENDING;
+}
+
+void layoutRequestPreview(JsonVariantConst layout, bool portrait) {
+    std::string json;
+    serializeJson(layout, json);
+    {
+        std::lock_guard<std::mutex> lock(previewMutex);
+        previewLayout = std::move(json);
+        previewPortrait = portrait;
+    }
+    shotIsPreview = true;
+    shotRequests++;
+    shotState = SCREENSHOT_PENDING;
 }
 
 void screenshotPoll() {
-    if (shotState.load() != SCREENSHOT_PENDING) return;
+    if (shotState.load() != SCREENSHOT_PENDING || !captured) return;
     uint8_t *old = nullptr;
     {
         std::lock_guard<std::mutex> lock(shotMutex);
@@ -576,7 +815,10 @@ void screenshotPoll() {
     heap_caps_free(old);
 
     unsigned long start = millis();
-    lv_img_dsc_t *snap = lv_snapshot_take(lv_scr_act(), LV_IMG_CF_TRUE_COLOR);
+    const uint32_t request = shotRequests.load();
+    const bool preview = shotIsPreview.load();
+    lv_obj_t *screen = preview ? preparePreview() : lv_scr_act();
+    lv_img_dsc_t *snap = lv_snapshot_take(screen, LV_IMG_CF_TRUE_COLOR);
     if (!snap) {
         Serial.println("[screenshot] no memory for the snapshot");
         shotState = SCREENSHOT_FAILED;
@@ -602,8 +844,10 @@ void screenshotPoll() {
         shotData = buf;
         shotLength = len;
     }
-    shotState = SCREENSHOT_READY;
-    Serial.printf("[screenshot] %ux%u, %u bytes, %lu ms\n", w, h, (unsigned)len, millis() - start);
+    // A new request came in while this one was being taken: stay pending and take that one next loop.
+    if (shotRequests.load() == request) shotState = SCREENSHOT_READY;
+    Serial.printf("[screenshot] %s %ux%u, %u bytes, %lu ms\n", preview ? "preview" : "screen", w, h, (unsigned)len,
+                  millis() - start);
 }
 
 ScreenshotState screenshotState() { return (ScreenshotState)shotState.load(); }
