@@ -117,6 +117,11 @@ void tick_screen(int screen_index);
 
 void tick_status_bar();
 
+// The main screen's repeated items (MAX_BARS / MAX_ALERT_ROWS in actions.h). screen_layout.cpp moves them.
+extern lv_obj_t* signal_bars[];
+extern lv_obj_t* alert_rows[];
+extern lv_obj_t* alert_directions[];
+
 void update_alert_rows(int num_visible, const char* frequencies[], bool muted, bool muteToGray);
 void update_alert_arrows(int num_alerts, const char* directions[], bool muted, bool muteToGray);
 void update_signal_bars(int num_visible);

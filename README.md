@@ -105,6 +105,10 @@ A lockout mutes an alert from a known false source, such as a door opener or a s
 
 The *5 minutes* Learning Time is for trying it out; a few hours keeps one trip past a source from counting twice.
 
+# Screen layouts
+
+The **Layout** page in the web interface moves and resizes what's on the main screen, changes fonts and hides elements, with no reboot or flashing. Pick a built-in layout or write your own in JSON; the page shows a screenshot of the display after each change. See [docs/LAYOUTS.md](docs/LAYOUTS.md).
+
 # Picking a case
 
 Hopefully you have a 3d printer, or access to one! This will be updated once I've finished some designs that accommodate the hardware components.

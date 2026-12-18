@@ -19,6 +19,7 @@
 #include <map>
 #include <deque>
 #include "esp_rom_crc.h"
+#include "screen_layout.h"
 
 constexpr size_t FLUSH_THRESHOLD = 100; // Flush at 100 entries in memory
 
@@ -1126,6 +1127,7 @@ void setupWebServer()
     serveStaticFile(server, "/gps.js", "application/javascript");
     serveStaticFile(server, "/gps-map.js", "application/javascript");
     serveStaticFile(server, "/logs.js", "application/javascript");
+    serveStaticFile(server, "/layout.js", "application/javascript");
     // The versions on flash; the public copies must stay the same versions.
 #define JSDELIVR "https://cdn.jsdelivr.net/npm/"
 #define LEAFLET  "https://unpkg.com/leaflet@1.9.4/dist/"
@@ -1150,6 +1152,7 @@ void setupWebServer()
     serveStaticFile(server, "/status.html", "text/html");
     serveStaticFile(server, "/gps.html", "text/html");
     serveStaticFile(server, "/logs.html", "text/html");
+    serveStaticFile(server, "/layout.html", "text/html");
     serveStaticFile(server, "/style.css", "text/css");
     serveCachedStaticFile(server, "/favicon.ico", "image/x-icon");
     serveCachedStaticFile(server, "/fonts/roboto-regular.woff2", "font/woff2");
@@ -1700,6 +1703,85 @@ void setupWebServer()
     lockoutKeepHandler->setMethod(HTTP_POST);
     lockoutKeepHandler->setMaxContentLength(256);
     server.addHandler(lockoutKeepHandler);
+
+    // Layout page (screen_layout.cpp): the layouts, the built-in positions, and choosing or saving one.
+    server.on("/api/layout", HTTP_GET, [](AsyncWebServerRequest *request) {
+        JsonDocument doc;
+        layoutDescribe(doc.to<JsonObject>());
+        AsyncResponseStream *response = request->beginResponseStream("application/json");
+        response->addHeader("Cache-Control", "no-store");
+        serializeJson(doc, *response);
+        request->send(response);
+    });
+
+    // {"active": "<preset id>" | "custom", "layout": {...}}: either or both. A layout is saved as the
+    // custom one; the screen changes on the next loop.
+    auto *layoutHandler = new AsyncCallbackJsonWebHandler("/api/layout",
+        [](AsyncWebServerRequest *request, JsonVariant &json) {
+            JsonDocument reply;
+            JsonArray errors = reply["errors"].to<JsonArray>();
+            JsonArray warnings = reply["warnings"].to<JsonArray>();
+            JsonObject body = json.as<JsonObject>();
+            String active = body["active"] | "";
+            JsonVariantConst layout = body["layout"];
+
+            if (body.isNull()) errors.add("expected a JSON object");
+            else if (active.isEmpty() && layout.isNull()) errors.add("nothing to do: send active, layout or both");
+            else if (!active.isEmpty() && active != "custom" && !layoutIsPreset(active)) errors.add("unknown layout: " + active);
+            else if (active == "custom" && layout.isNull() && !layoutHasCustom()) errors.add("no custom layout is saved yet");
+            if (errors.size() == 0 && !layout.isNull()) layoutValidate(layout, errors, warnings);
+
+            int status = 400;
+            if (errors.size() == 0) {
+                status = 200;
+                if (!layout.isNull() && !layoutSaveCustom(layout)) {
+                    errors.add("couldn't write the layout file");
+                    status = 500;
+                } else {
+                    if (!active.isEmpty()) layoutSetActive(active);
+                    layoutRequestApply();
+                }
+            }
+            reply["ok"] = status == 200;
+            reply["active"] = layoutActive();
+            AsyncResponseStream *response = request->beginResponseStream("application/json");
+            response->setCode(status);
+            serializeJson(reply, *response);
+            request->send(response);
+        });
+    layoutHandler->setMethod(HTTP_POST);
+    layoutHandler->setMaxContentLength(12288);
+    server.addHandler(layoutHandler);
+
+    // Screenshot of the active screen: POST asks for one (taken on the next loop), GET fetches it
+    // (202 while it's being taken). Encoding in screen_layout.cpp.
+    server.on("/api/screenshot", HTTP_POST, [](AsyncWebServerRequest *request) {
+        screenshotRequest();
+        request->send(202, "application/json", "{\"state\":\"pending\"}");
+    });
+    server.on("/api/screenshot", HTTP_GET, [](AsyncWebServerRequest *request) {
+        const uint8_t *data = nullptr;
+        size_t length = 0;
+        ScreenshotState state = screenshotState();
+        if (state == SCREENSHOT_NONE) { request->send(404, "application/json", "{\"state\":\"none\"}"); return; }
+        if (state == SCREENSHOT_FAILED) { request->send(500, "application/json", "{\"state\":\"failed\"}"); return; }
+        if (state == SCREENSHOT_PENDING || !screenshotAcquire(&data, &length)) {
+            AsyncWebServerResponse *pending = request->beginResponse(202, "application/json", "{\"state\":\"pending\"}");
+            pending->addHeader("Retry-After", "1");
+            request->send(pending);
+            return;
+        }
+        // The buffer stays put until the request is gone (a new screenshot waits for that).
+        request->onDisconnect([]() { screenshotRelease(); });
+        AsyncWebServerResponse *response = request->beginResponse("application/octet-stream", length,
+            [data, length](uint8_t *buffer, size_t maxLen, size_t index) -> size_t {
+                size_t n = std::min(maxLen, length - index);
+                memcpy(buffer, data + index, n);
+                return n;
+            });
+        response->addHeader("Cache-Control", "no-store");
+        request->send(response);
+    });
 
     // Update page: back up and restore the lockout list. Not under /lockouts/: the GET route
     // for /lockouts also answers /lockouts/<anything>.

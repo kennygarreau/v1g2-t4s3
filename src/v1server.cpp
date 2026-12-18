@@ -18,6 +18,7 @@
 #include "gps.h"
 #include "lockouts.h"
 #include "esp_flash.h"
+#include "screen_layout.h"
 
 AsyncWebServer server(80);
 //SemaphoreHandle_t xWiFiLock = NULL;
@@ -205,6 +206,8 @@ void setup()
 
   Serial.printf("Free heap after LittleFS init: %u\n", ESP.getFreeHeap());
 
+  layoutBegin();  // the screen exists and the layout file can be read: apply the chosen layout
+
   loadLockouts();
   loadLogSettings();
 
@@ -344,6 +347,8 @@ void loop() {
   if (now - lastTick >= uiTickInterval) {    
     lastTick = now;
     processMuteFeedback();
+    layoutPoll();
+    screenshotPoll();
     ui_tick();
     lv_task_handler();
     unsigned long elapsedHandler = millis() - now;

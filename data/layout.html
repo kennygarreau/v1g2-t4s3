@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>v1g2.display · Layout</title>
+    <link rel="icon" type="image/x-icon" href="/favicon.ico">
+    <link rel="stylesheet" href="style.css">
+    <script src="layout.js"></script>
+    <style>
+        .layout-grid { display:grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap:16px; margin-bottom:16px; }
+        @media (max-width: 900px) { .layout-grid { grid-template-columns: 1fr; } }
+        #screen { width:100%; max-width:600px; aspect-ratio: 4 / 3; background:#000; border:1px solid var(--border); border-radius:6px; image-rendering: pixelated; display:block; }
+        #layoutJson { width:100%; min-height:420px; box-sizing:border-box; background:var(--surface2); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:10px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:12px; line-height:1.45; resize:vertical; }
+        .row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:10px; }
+        .muted { font-size:12px; color:var(--text-muted); }
+        .messages { margin-top:10px; font-size:12px; }
+        .messages div { margin:2px 0; }
+        .msg-error { color: var(--danger); }
+        .msg-warn { color: var(--warn); }
+        .msg-ok { color: var(--accent); }
+        .ref-table { width:100%; border-collapse:collapse; font-size:12px; }
+        .ref-table th, .ref-table td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--border); vertical-align:top; }
+        .ref-table th { color:var(--text-muted); font-weight:600; }
+        .ref-table code { font-size:12px; }
+    </style>
+</head>
+<body>
+    <nav>
+        <span class="nav-brand">v1g2</span>
+        <a href="/">Home</a>
+        <a href="settings.html">Configuration</a>
+        <a href="#" class="active">Layout</a>
+        <a href="lockouts.html">Lockouts</a>
+        <a href="status.html">Status</a>
+        <a href="gps.html">GPS</a>
+        <a href="logs.html">Logs</a>
+        <a href="update.html">Update</a>
+    </nav>
+
+    <div class="container">
+        <div class="layout-grid">
+            <div class="card">
+                <div class="card-title">Display</div>
+                <canvas id="screen" width="600" height="450"></canvas>
+                <div class="row">
+                    <button type="button" class="btn btn-ghost" id="shotBtn">Refresh Screenshot</button>
+                    <span class="muted" id="shotStatus">What the display shows right now.</span>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-title">Screen Layout</div>
+                <div class="field">
+                    <label for="layoutSelect">Layout</label>
+                    <select id="layoutSelect"></select>
+                </div>
+                <div class="row">
+                    <button type="button" class="btn btn-primary" id="useBtn">Use This Layout</button>
+                </div>
+                <div class="messages" id="useMessages"></div>
+                <p class="muted" style="margin-top:16px;">
+                    A layout moves, resizes and restyles what's on the main screen. It changes the screen
+                    right away, with no reboot or flashing. Custom is your own layout, edited below.
+                </p>
+            </div>
+        </div>
+
+        <div class="card" style="margin-bottom:16px;">
+            <div class="card-title">Custom Layout</div>
+            <p class="muted" style="margin-top:0;">
+                List only what you change: anything you leave out stays where Standard puts it.
+                Positions are in pixels from the element's container (the screen is 600 x 450).
+                "Start from Standard" fills in every setting with its current value.
+            </p>
+            <textarea id="layoutJson" spellcheck="false"></textarea>
+            <div class="row">
+                <button type="button" class="btn btn-primary" id="saveBtn">Save and Apply</button>
+                <button type="button" class="btn btn-ghost" id="standardBtn">Start from Standard</button>
+                <button type="button" class="btn btn-ghost" id="loadBtn">Load Saved Custom</button>
+                <button type="button" class="btn btn-ghost" id="exampleBtn">Example</button>
+            </div>
+            <div class="messages" id="saveMessages"></div>
+        </div>
+
+        <div class="card" style="margin-bottom:16px;">
+            <div class="card-title">Elements</div>
+            <table class="ref-table">
+                <thead><tr><th>Name</th><th>What it is</th><th>Inside</th><th>Settings</th></tr></thead>
+                <tbody id="elementRows"></tbody>
+            </table>
+            <p class="muted">
+                Every element takes <code>x</code>, <code>y</code>, <code>align</code> (top_left, top_mid, top_right,
+                left_mid, center, right_mid, bottom_left, bottom_mid, bottom_right: where x and y count from)
+                and <code>visible</code> (false hides it). Containers also take <code>w</code> and <code>h</code>,
+                text takes <code>font</code>, images take <code>scale</code> (percent).
+                Repeated items (<code>bars</code>, <code>rows</code>, <code>rowArrows</code>) give the first item's
+                <code>x</code> and <code>y</code>, and <code>dx</code> / <code>dy</code> to the next one.
+            </p>
+        </div>
+
+        <div class="card">
+            <div class="card-title">Fonts</div>
+            <table class="ref-table">
+                <thead><tr><th>Name</th><th>Height</th><th>Characters</th></tr></thead>
+                <tbody id="fontRows"></tbody>
+            </table>
+        </div>
+    </div>
+</body>
+</html>

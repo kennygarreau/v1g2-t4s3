@@ -684,7 +684,7 @@ e.g. "stm32f769xx.h" or "stm32f429xx.h"*/
  *----------*/
 
 /*1: Enable API to take snapshot for object*/
-#define LV_USE_SNAPSHOT 0
+#define LV_USE_SNAPSHOT 1   /* the Layout page's screenshot preview (screen_layout.cpp) */
 
 /*1: Enable Monkey test*/
 #define LV_USE_MONKEY 0
