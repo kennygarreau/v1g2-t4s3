@@ -10,6 +10,18 @@ they are and which font they use. Changes take effect right away: no reboot and 
 - **Preview** draws a sample alert (a Ka photo radar alert, with two more in the alert table) with a
   layout, in landscape or portrait, without changing the display. **Show Display** shows what the
   display shows right now.
+- **Moving things with the mouse (or a finger):** on a preview, click an element to select it and
+  drag it. Arrow keys move the selected one a pixel at a time (Shift: 10). The new `x` and `y` go
+  into the Custom Layout editor, in `elements` for a landscape preview or `portrait` → `elements` for
+  a portrait one, and the preview is drawn again. If the preview was a preset or your saved Custom,
+  dragging first copies it into the editor. **Undo** takes back the last move (or a button that
+  replaced the editor's text). Nothing changes on the display until **Save and Apply**.
+  - Inside a container (the band labels in bandInfo, the arrows): clicking picks the smallest thing
+    under the pointer. To move the whole container, choose it in the element list next to the
+    preview, then drag anywhere on it.
+  - The bars and the alert table's rows move as one block (their `x` and `y`; `dx` and `dy` stay).
+  - The mode name and letter aren't in the sample alert (they show only when there's no alert), so
+    they can't be dragged; set them in the JSON.
 
 If a layout goes wrong, choose **Standard** and **Use This Layout**: your custom layout stays saved.
 
@@ -132,4 +144,6 @@ range, is listed under "Skipped", and the rest of the layout is applied.
   `{"id": "<id>" | "custom"}` or `{"layout": {...}}`, and `"orientation": "landscape" | "portrait"`,
   draws a preview; `POST /api/screenshot` takes a
   screenshot on the next loop and `GET /api/screenshot` fetches it (202 until it's ready). The
-  screenshot format is described in `screen_layout.cpp`.
+  screenshot format is described in `screen_layout.cpp`. A preview's screenshot also carries where
+  each element is (its area on the screen and its current `x` and `y`), which the page uses for
+  dragging; `x` and `y` change by the distance dragged whatever the element's `align`.

@@ -10,7 +10,7 @@
     <style>
         .layout-grid { display:grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap:16px; margin-bottom:16px; }
         @media (max-width: 900px) { .layout-grid { grid-template-columns: 1fr; } }
-        #screen { max-width:100%; max-height:600px; width:auto; height:auto; background:#000; border:1px solid var(--border); border-radius:6px; display:block; }
+        #screen { touch-action:none; outline:none; max-width:100%; max-height:600px; width:auto; height:auto; background:#000; border:1px solid var(--border); border-radius:6px; display:block; }
         #layoutJson { width:100%; min-height:420px; box-sizing:border-box; background:var(--surface2); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:10px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:12px; line-height:1.45; resize:vertical; }
         .row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:10px; }
         .muted { font-size:12px; color:var(--text-muted); }
@@ -42,7 +42,15 @@
         <div class="layout-grid">
             <div class="card">
                 <div class="card-title">Preview</div>
-                <canvas id="screen" width="600" height="450"></canvas>
+                <canvas id="screen" width="600" height="450" tabindex="0"></canvas>
+                <div class="row">
+                    <select id="elementSelect" style="width:auto;" disabled></select>
+                    <label class="muted" style="display:flex;align-items:center;gap:4px;margin:0;">
+                        <input type="checkbox" id="outlines" checked style="width:auto;margin:0;"> Outlines
+                    </label>
+                    <button type="button" class="btn btn-ghost" id="undoBtn" disabled>Undo</button>
+                </div>
+                <div class="muted" id="selInfo" style="margin-top:6px;min-height:1.4em;"></div>
                 <div class="row">
                     <select id="orientation" style="width:auto;">
                         <option value="landscape">Landscape</option>
@@ -53,6 +61,8 @@
                 </div>
                 <p class="muted">
                     A preview draws a sample alert with the layout, without changing the display.
+                    Drag things on a preview to move them: the move goes into the Custom Layout editor
+                    (for the orientation shown) and nothing changes on the display until you Save and Apply.
                     Show Display shows what the display shows right now.
                 </p>
             </div>

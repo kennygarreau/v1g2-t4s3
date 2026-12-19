@@ -576,6 +576,81 @@ lv_obj_t *preparePreview() {
     return previewObjects.main;
 }
 
+// ---- where things are on the preview, for dragging them on the page ----
+
+bool shownOnScreen(lv_obj_t *obj) {
+    for (; obj; obj = lv_obj_get_parent(obj)) {
+        if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return false;
+        if (lv_obj_get_style_opa(obj, LV_PART_MAIN) == LV_OPA_TRANSP) return false;
+    }
+    return true;
+}
+
+// The area an object is drawn in: an image's scale is drawn around its pivot, outside its own area.
+void drawnArea(lv_obj_t *obj, Kind kind, lv_area_t &a) {
+    lv_obj_get_coords(obj, &a);
+    if (kind != IMAGE) return;
+    const int32_t zoom = lv_img_get_zoom(obj);
+    if (zoom == LV_IMG_ZOOM_NONE) return;
+    lv_point_t pivot;
+    lv_img_get_pivot(obj, &pivot);
+    const lv_coord_t x = a.x1, y = a.y1, w = lv_area_get_width(&a), h = lv_area_get_height(&a);
+    a.x1 = x + pivot.x - pivot.x * zoom / LV_IMG_ZOOM_NONE;
+    a.y1 = y + pivot.y - pivot.y * zoom / LV_IMG_ZOOM_NONE;
+    a.x2 = x + pivot.x + (w - pivot.x) * zoom / LV_IMG_ZOOM_NONE - 1;
+    a.y2 = y + pivot.y + (h - pivot.y) * zoom / LV_IMG_ZOOM_NONE - 1;
+}
+
+const char *elementOf(const Target &t, lv_obj_t *obj) {
+    if (obj) for (const Element &e : ELEMENTS) if (t.o->*e.obj == obj) return e.name;
+    return "";
+}
+
+// One element, or a series (key set) as one block: its current x and y (what the layout sets), the
+// element it's inside, and the area it covers on the screen if any of it shows.
+void addBox(JsonArray out, const Target &t, const char *name, const char *key, lv_obj_t *const *items, int count,
+            Kind kind) {
+    if (!items[0]) return;
+    lv_area_t all;
+    bool any = false;
+    for (int i = 0; i < count; i++) {
+        if (!items[i] || !shownOnScreen(items[i])) continue;
+        lv_area_t a;
+        drawnArea(items[i], kind, a);
+        if (any) _lv_area_join(&all, &all, &a);
+        else all = a;
+        any = true;
+    }
+    JsonObject o = out.add<JsonObject>();
+    o["n"] = name;
+    if (key) o["k"] = key;
+    o["p"] = key ? name : elementOf(t, lv_obj_get_parent(items[0]));
+    o["x"] = lv_obj_get_style_x(items[0], LV_PART_MAIN);
+    o["y"] = lv_obj_get_style_y(items[0], LV_PART_MAIN);
+    o["s"] = any;
+    if (any) {
+        JsonArray a = o["a"].to<JsonArray>();
+        a.add(all.x1);
+        a.add(all.y1);
+        a.add(all.x2);
+        a.add(all.y2);
+    }
+}
+
+std::string previewBoxes() {
+    const Target t{&previewObjects, previewBars, previewRows, previewRowArrows};
+    JsonDocument doc(&psramAllocator);
+    JsonArray out = doc.to<JsonArray>();
+    for (const Element &e : ELEMENTS) {
+        lv_obj_t *obj = t.o->*e.obj;
+        addBox(out, t, e.name, nullptr, &obj, 1, e.kind);
+    }
+    for (const Series &s : SERIES) addBox(out, t, s.element, s.key, seriesItems(t, s.id), s.count, s.kind);
+    std::string json;
+    serializeJson(doc, json);
+    return json;
+}
+
 }  // namespace
 
 // ---- layouts: public ----
@@ -742,6 +817,9 @@ void layoutDescribe(JsonObject out) {
 // with a control byte c: c < 128 means c + 1 pixels follow as they are; c >= 128 means the one pixel that
 // follows is repeated (c & 0x7F) + 2 times. The screen is mostly black, so 540 KB of pixels comes to a few
 // tens of KB.
+//
+// A preview has flag bit 1 set and, after the pixels, "BOXS", a length (uint16 little endian) and that many
+// bytes of JSON: where each element is (previewBoxes()), so the page can drag them.
 
 namespace {
 std::mutex shotMutex;
@@ -818,6 +896,8 @@ void screenshotPoll() {
     const uint32_t request = shotRequests.load();
     const bool preview = shotIsPreview.load();
     lv_obj_t *screen = preview ? preparePreview() : lv_scr_act();
+    std::string boxes = preview ? previewBoxes() : std::string();
+    if (boxes.size() > 0xFFFF) boxes.clear();
     lv_img_dsc_t *snap = lv_snapshot_take(screen, LV_IMG_CF_TRUE_COLOR);
     if (!snap) {
         Serial.println("[screenshot] no memory for the snapshot");
@@ -825,11 +905,19 @@ void screenshotPoll() {
         return;
     }
     const uint16_t w = snap->header.w, h = snap->header.h;
-    const size_t worst = 10 + (size_t)w * h * 2 + ((size_t)w * h + 127) / 128;
+    const size_t worst = 10 + (size_t)w * h * 2 + ((size_t)w * h + 127) / 128 + 6 + boxes.size();
     uint8_t *buf = (uint8_t *)heap_caps_malloc(worst, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     size_t len = 0;
     if (buf) {
         len = encodeScreenshot((const uint16_t *)snap->data, w, h, buf);
+        if (!boxes.empty()) {
+            buf[8] |= 2;
+            memcpy(buf + len, "BOXS", 4);
+            buf[len + 4] = boxes.size() & 0xFF;
+            buf[len + 5] = boxes.size() >> 8;
+            memcpy(buf + len + 6, boxes.data(), boxes.size());
+            len += 6 + boxes.size();
+        }
         uint8_t *fit = (uint8_t *)heap_caps_realloc(buf, len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (fit) buf = fit;
     }
