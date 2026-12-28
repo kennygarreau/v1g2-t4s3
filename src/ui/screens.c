@@ -879,7 +879,7 @@ void tick_screen_main() {
             bool new_val = get_var_kaAlert();  // true if enabled
             bool is_hidden = lv_obj_has_flag(objects.band_ka, LV_OBJ_FLAG_HIDDEN);
 
-            if (new_val == is_hidden && !blink_images[BLINK_KA]) {
+            if (new_val == is_hidden && !blink_enabled[BLINK_KA]) {
                 LV_LOG_INFO("paint ka");
                 tick_value_change_obj = objects.band_ka;
                 new_val ? lv_obj_clear_flag(objects.band_ka, LV_OBJ_FLAG_HIDDEN) 
