@@ -75,7 +75,13 @@ enum Band {
 enum Modes {
     MODE_ALL_BOGEYS = 1,
     MODE_LOGIC = 2,
-    MODE_ADVLOGIC = 3
+    MODE_ADVLOGIC = 3,
+    // Euro modes, read from the V1's mode letter (a Gen1 has no mode in aux1). Display only:
+    // in Euro, reqChangeMode 01 = K on and 02 = K off.
+    MODE_EURO_K_ON = 4,         // U
+    MODE_EURO_K_OFF = 5,        // u
+    MODE_EURO_CUSTOM_K_ON = 6,  // C (custom sweeps)
+    MODE_EURO_CUSTOM_K_OFF = 7  // c (custom sweeps)
 };
 
 struct ModeInfo {
@@ -83,12 +89,38 @@ struct ModeInfo {
     const char* defaultMode;
 };
 
-const ModeInfo modeTable[4] = {
+const ModeInfo modeTable[8] = {
     {"Invalid Mode", "I"},
     {"ALL BOGEYS", "A"},
     {"LOGIC", "c"},
-    {"ADV LOGIC", "L"}
+    {"ADV LOGIC", "L"},
+    {"EURO", "U"},
+    {"EURO K OFF", "u"},
+    {"CUSTOM SWEEPS", "C"},
+    {"CUSTOM SWEEPS K OFF", "c"}
 };
+
+// True once the V1 reported a V3.xxxx version (V1 Gen1). Unknown versions count as Gen2.
+bool isV1Gen1();
+
+// One decoded respAlertData row (see decodeAlertRow).
+struct AlertRowInfo {
+    uint8_t index, count;
+    uint16_t freqMhz;
+    uint8_t front, rear;
+    Band band;
+    Direction dir;
+    bool priority, junk;
+    uint8_t aux;
+};
+
+// Alert data start: reset on connect, set by the first respAlertData frame. Until then the
+// request is sent again (a busy V1 drops it).
+void noteV1Connected();
+// True if a whole respAlertData frame holds an alert (alert count not 0).
+bool alertTableHasAlerts(const uint8_t* frame);
+void noteEspFrame(const uint8_t* frame, size_t length);
+bool alertDataStarted();
 
 struct AlertToLog {
     uint16_t freqMhz;
@@ -180,6 +212,7 @@ public:
     static uint8_t* reqSerialNumber();
     static uint8_t* reqTurnOffMainDisplay(uint8_t mode);
     static uint8_t* reqTurnOnMainDisplay();
+    static uint8_t* reqTurnOffMainDisplayNoIcon();
     static uint8_t* reqBatteryVoltage();
     static uint8_t* reqMuteOff();
     static uint8_t* reqMuteOn();

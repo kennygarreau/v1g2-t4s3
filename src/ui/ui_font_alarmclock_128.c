@@ -12176,7 +12176,9 @@ static const lv_font_fmt_txt_glyph_dsc_t glyph_dsc[] = {
     {.bitmap_index = 88017, .adv_w = 1201, .box_w = 47, .box_h = 71, .ofs_x = 9, .ofs_y = 9},
     {.bitmap_index = 89686, .adv_w = 1202, .box_w = 60, .box_h = 78, .ofs_x = 6, .ofs_y = 10},
     {.bitmap_index = 92026, .adv_w = 1201, .box_w = 60, .box_h = 90, .ofs_x = 3, .ofs_y = 0},
-    {.bitmap_index = 94726, .adv_w = 1202, .box_w = 55, .box_h = 49, .ofs_x = 0, .ofs_y = 0}
+    {.bitmap_index = 94726, .adv_w = 1202, .box_w = 55, .box_h = 49, .ofs_x = 0, .ofs_y = 0},
+    /* 'u' (V1 Euro mode, K off): the lower 44 rows of 'U' (rows 43-86, 33 bytes each), no new bitmap */
+    {.bitmap_index = 81842, .adv_w = 1202, .box_w = 66, .box_h = 44, .ofs_x = 0, .ofs_y = 0}
 };
 
 /*---------------------
@@ -12202,6 +12204,10 @@ static const lv_font_fmt_txt_cmap_t cmaps[] =
     {
         .range_start = 99, .range_length = 1, .glyph_id_start = 38,
         .unicode_list = NULL, .glyph_id_ofs_list = NULL, .list_length = 0, .type = LV_FONT_FMT_TXT_CMAP_FORMAT0_TINY
+    },
+    {
+        .range_start = 117, .range_length = 1, .glyph_id_start = 39,
+        .unicode_list = NULL, .glyph_id_ofs_list = NULL, .list_length = 0, .type = LV_FONT_FMT_TXT_CMAP_FORMAT0_TINY
     }
 };
 
@@ -12226,7 +12232,7 @@ static lv_font_fmt_txt_dsc_t font_dsc = {
     .cmaps = cmaps,
     .kern_dsc = NULL,
     .kern_scale = 0,
-    .cmap_num = 3,
+    .cmap_num = 4,
     .bpp = 4,
     .kern_classes = 0,
     .bitmap_format = 0,

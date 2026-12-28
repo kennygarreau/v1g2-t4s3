@@ -107,6 +107,100 @@ void processSection_v2(std::vector<uint8_t> packet, uint8_t offset) {
     globalConfig.sections.emplace_back(lowerBound, upperBound);
 }
 
+bool isV1Gen1() {
+    return !softwareRevision.empty() && softwareRevision[0] < '4';
+}
+
+// The V1's mode from the bogey counter image while nothing alerts (bench, V1 Gen1 V3.8945).
+// Segments bit 0 a .. bit 6 g, bit 7 the dot (ignored). USA: A All Bogeys, l Logic, L Advanced Logic.
+// Euro: U / C (custom sweeps) = K on, u / c = K off. 0 for any other image.
+static uint8_t modeFromBogeyDigit(uint8_t img) {
+    switch (img & 0x7F) {
+        case 0x77: return MODE_ALL_BOGEYS;         // A
+        case 0x18: return MODE_LOGIC;              // l
+        case 0x38: return MODE_ADVLOGIC;           // L
+        case 0x3E: return MODE_EURO_K_ON;          // U
+        case 0x1C: return MODE_EURO_K_OFF;         // u
+        case 0x39: return MODE_EURO_CUSTOM_K_ON;   // C
+        case 0x58: return MODE_EURO_CUSTOM_K_OFF;  // c
+        default: return 0;
+    }
+}
+
+// The V1's mode from one whole infDisplayData frame: aux1 bits 2-3. A Gen1 sends aux1 = 00 (bench,
+// V3.8945) and shows its mode as the bogey counter letter while nothing alerts, so read it there
+// when aux1 has none. 0 = no mode in this frame (an alert, or an image that is no mode letter):
+// the caller keeps the last mode. On a Euro C/c toggle the Gen1 goes straight from one letter to
+// the other (bench, 11:33:06), with no digit in between.
+static uint8_t modeFromDisplayFrame(const uint8_t* f) {
+    uint8_t mode = (f[11] >> 2) & 0x03;
+    if (mode == 0 && f[7] == 0 && ((f[8] | f[9]) & 0x0F) == 0) {
+        mode = modeFromBogeyDigit(f[5] ? f[5] : f[6]);
+    }
+    return mode;
+}
+
+bool alertTableHasAlerts(const uint8_t* frame) {
+    return (frame[5] & 0x0F) != 0;  // low nibble of the first row: the alert count
+}
+
+// Signal bars for a V1 Gen1, from its own bar graph (infDisplayData byte 2, one bit per LED).
+// The Gen1 lit 2 to 8 LEDs and never 1 (bench, V3.8945: 03 07 0f 1f 3f 7f ff), so its 7 steps
+// go onto the 6 bars as 2 LEDs = 1 bar ... 7 or 8 LEDs = 6 bars.
+static uint8_t gen1BarsFromBarGraph(uint8_t barGraph) {
+    int leds = __builtin_popcount(barGraph);
+    if (leds == 0) return 0;
+    return std::min(std::max(leds - 1, 1), MAX_BARS);
+}
+
+// One respAlertData row (payload bytes 0-6). Same layout on a Gen1 (bench, V3.8945) and a Gen2:
+// 0 index (high nibble) / count (low nibble), 1-2 frequency MHz, 3 front and 4 rear strength,
+// 5 band (low 5 bits) + direction (high 3 bits), 6 aux (bit 7 priority, bit 6 junk).
+// band / dir are NONE unless exactly one of their bits is set.
+static AlertRowInfo decodeAlertRow(const uint8_t* row) {
+    AlertRowInfo info = {};
+    info.index = row[0] >> 4;
+    info.count = row[0] & 0x0F;
+    info.freqMhz = static_cast<uint16_t>((row[1] << 8) | row[2]);
+    info.front = row[3];
+    info.rear = row[4];
+    info.aux = row[6];
+    info.priority = (row[6] & 0x80) != 0;
+    info.junk = (row[6] & 0x40) != 0;
+    switch (row[5] & 0x1F) {
+        case 0x01: info.band = BAND_LASER; break;
+        case 0x02: info.band = BAND_KA; break;
+        case 0x04: info.band = BAND_K; break;
+        case 0x08: info.band = BAND_X; break;
+        case 0x10: info.band = BAND_KU; break;
+        default: info.band = BAND_NONE; break;
+    }
+    switch (row[5] & 0xE0) {
+        case 0x20: info.dir = DIR_FRONT; break;
+        case 0x40: info.dir = DIR_SIDE; break;
+        case 0x80: info.dir = DIR_REAR; break;
+        default: info.dir = DIR_NONE; break;
+    }
+    return info;
+}
+
+// The V1 can drop reqStartAlertData: a Gen1 (bench, V3.8945, 10:40:12) answered three of them with
+// infV1Busy and sent no alert table until a fourth one. Any respAlertData frame, even an empty table
+// (Gen1 and Gen2 both send one about every second while idle), shows the alert data is on.
+static std::atomic<bool> alertDataOn{false};
+
+void noteV1Connected() {
+    alertDataOn = false;
+}
+
+void noteEspFrame(const uint8_t* frame, size_t length) {
+    if (length >= 6 && frame[0] == 0xAA && frame[3] == 0x43 && frame[length - 1] == 0xAB) alertDataOn = true;
+}
+
+bool alertDataStarted() {
+    return alertDataOn;
+}
+
 BandArrowData processBandArrow_v2(uint8_t& bandArrow) {
     BandArrowData data = {false};
 
@@ -378,7 +472,6 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
     set_var_photoAlertPresent(false);
     
     const char* dirValue = nullptr;   // Changed from std::string
-    const char* bandValue = nullptr;
     int frontStrengthVal = 0;
     int rearStrengthVal = 0;
     uint16_t freqMhz = 0;
@@ -417,19 +510,22 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
     // Store mode plays made-up alerts: they may be muted, but must not teach or refresh lockouts.
     const bool realAlerts = !settings.displayTest;
     int alertTotal = 0, alertsLockedOut = 0;
-    
+    // A Gen1 (V3.xxxx) sends 0x01 in the low aux bits of every row (bench, V3.8945), which is not a
+    // photo type there. Photo types only come from a Gen2 (V4.xxxx); an unknown version is trusted.
+    const bool gen1 = isV1Gen1();
+    const bool photoTypesValid = !gen1;
+
     for (int i = 0; i < alerts.size(); i++) {
-        uint8_t alertIndex = alerts[i][0];
-        alertCountValue = alertIndex & 0b00001111;
-        alertIndexValue = (alertIndex & 0b11110000) >> 4;
+        const AlertRowInfo row = decodeAlertRow(alerts[i].data());
+        alertCountValue = row.count;
+        alertIndexValue = row.index;
 
-        uint8_t frontStrength = alerts[i][3];
-        uint8_t rearStrength = alerts[i][4];
-        uint8_t bandArrow = alerts[i][5];
-        uint8_t auxByte = alerts[i][6];
+        uint8_t frontStrength = row.front;
+        uint8_t rearStrength = row.rear;
+        uint8_t auxByte = row.aux;
 
-        priority = (auxByte & 0b10000000) != 0;
-        junkAlert = (auxByte & 0b01000000) != 0;
+        priority = row.priority;
+        junkAlert = row.junk;
 
         uint8_t radarTypeValue = auxByte & 0b00001111;
 
@@ -438,23 +534,18 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
                 ? PhotoRadarTypeNames[radarTypeValue]
                 : "Unknown";
 
-        if (strlen(radarTypeName) > 1) {
+        if (photoTypesValid && strlen(radarTypeName) > 1) {
             set_var_photoType(radarTypeName);
             set_var_photoAlertPresent(true);
         }
 
-        switch (bandArrow & 0b00011111) { // Mask the band bits
-            case 0b00000001: bandValue = "LASER"; bnd = BAND_LASER; break;
-            case 0b00000010: bandValue = "Ka"; bnd = BAND_KA; break;
-            case 0b00000100: bandValue = "K"; bnd = BAND_K; break;
-            case 0b00001000: bandValue = "X"; bnd = BAND_X; break;
-            case 0b00010000: bandValue = "Ku"; bnd = BAND_KU; break;
-        }
-    
-        switch (bandArrow & 0b11100000) { // Mask the direction bits
-            case 0b00100000: dirValue = "FRONT"; dir = DIR_FRONT; break;
-            case 0b01000000: dirValue = "SIDE"; dir = DIR_SIDE; break;
-            case 0b10000000: dirValue = "REAR"; dir = DIR_REAR; break;
+        // An unknown band or direction byte keeps the previous row's, as before.
+        if (row.band != BAND_NONE) bnd = row.band;
+        switch (row.dir) {
+            case DIR_FRONT: dirValue = "FRONT"; dir = DIR_FRONT; break;
+            case DIR_SIDE: dirValue = "SIDE"; dir = DIR_SIDE; break;
+            case DIR_REAR: dirValue = "REAR"; dir = DIR_REAR; break;
+            default: break;
         }
 
         if (bnd == BAND_X && globalConfig.xBand) {
@@ -471,10 +562,7 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
         }
         
         if (bnd != BAND_LASER) {
-            uint8_t freqMSB = alerts[i][1];
-            uint8_t freqLSB = alerts[i][2];
-    
-            freqMhz = combineMSBLSB_v2(freqMSB, freqLSB);
+            freqMhz = row.freqMhz;
             freqGhz = static_cast<float>(freqMhz) / 1000.0f;
         }
 
@@ -487,12 +575,14 @@ void PacketDecoder::decodeAlertData_v2(const alertsVectorRaw& alerts, int lowSpe
                 muted = true;
             }
 
-            // paint the main signal bar
-            if (rearStrengthVal > frontStrengthVal) {
-                set_var_prioBars(rearStrengthVal);
-            }
-            else {
-                set_var_prioBars(frontStrengthVal);
+            // paint the main signal bar. A Gen1's comes from its own bar graph (decode_v2, 0x31).
+            if (!gen1) {
+                if (rearStrengthVal > frontStrengthVal) {
+                    set_var_prioBars(rearStrengthVal);
+                }
+                else {
+                    set_var_prioBars(frontStrengthVal);
+                }
             }
 
             // paint the frequency of the prio alert
@@ -656,9 +746,25 @@ void PacketDecoder::decode_v2(int lowSpeedThreshold, uint8_t currentSpeed) {
         BandArrowData arrow1Data = processBandArrow_v2(bandArrow1);
         BandArrowData arrow2Data = processBandArrow_v2(bandArrow2);
 
+        bool softMute = (aux0 & 0b00000001) ? 1 : 0;
+        // Muted = the MUTE LED (band image bit 4, also lit by the V1's own auto mutes) or the soft
+        // mute (aux0 bit 0: the V1's button or reqMuteOn; bench-verified on Gen1 V3.8945 and Gen2).
+        arrow1Data.muteIndicator = arrow1Data.muteIndicator || softMute;
+
         compareBandArrows(arrow1Data, arrow2Data);
 
-        bool softMute = (aux0 & 0b00000001) ? 1 : 0;
+        // A V1 Gen1 sends no alert table rows for laser (bench, V3.8945): laser shows only in this
+        // display data, so let it start the alert and end it when no band is lit any more. On a Gen2
+        // the alert table reports laser as well; this only starts the alert a packet earlier.
+        static bool displayLaser = false;
+        if (arrow1Data.laser || arrow2Data.laser) {
+            displayLaser = true;
+            alertPresent = true;
+            noteAlertTableActive();
+        } else if (displayLaser) {
+            displayLaser = false;
+            if (((bandArrow1 | bandArrow2) & 0x0F) == 0) noteAlertTableEmpty();
+        }
         uint8_t mutedReason = (aux1 & 0b00010000) ? 1 : 0;
 
         /*
@@ -667,17 +773,31 @@ void PacketDecoder::decode_v2(int lowSpeedThreshold, uint8_t currentSpeed) {
         uint8_t mode = modeBit0 + modeBit1;
         */
 
-        uint8_t mode = ((aux1 >> 2) & 0x03);
+        // A Gen1's signal meter is its own bar graph (byte 2). Its alert table carries the strengths
+        // too, but it sends no laser rows, and the bar graph is what the V1 itself shows.
+        if (isV1Gen1() && rawpacket[7] != 0) {
+            set_var_prioBars(gen1BarsFromBarGraph(rawpacket[7]));
+        }
+
+        // Mid-alert, or on an image that is no mode letter, the last mode stays.
+        uint8_t mode = modeFromDisplayFrame(rawpacket.data());
+
         static uint8_t lastMode = 0xFF;
 
-        if (mode != lastMode) {
+        if (mode != 0 ? mode != lastMode : lastMode == 0xFF) {
             globalConfig.rawMode     = mode;
             globalConfig.mode        = modeTable[mode].mode;
             globalConfig.defaultMode = modeTable[mode].defaultMode;
+            globalConfig.euroMode    = mode >= MODE_EURO_K_ON;
             lastMode = mode;
-            needsMode = false;
+            needsMode = mode == 0;  // keep decoding display packets until a mode is known
         }
     } 
+    else if (packetID == 0x43 && !alertTableHasAlerts(rawpacket.data())) {
+        // An empty table is no alert. It reaches here while needsMode is set (after a long press,
+        // until the new mode shows): decoding it drew a bogey count of 0 over the mode letter.
+        alertTableRaw.clear();
+    }
     else if (packetID == 0x43) {
         uint8_t alertC = rawpacket[5];
         alertCountValue = alertC & 0b00001111;
@@ -747,6 +867,7 @@ void PacketDecoder::decode_v2(int lowSpeedThreshold, uint8_t currentSpeed) {
         globalConfig.kuBand        = (userByteZero & 0b10000000) != 0;
 
         globalConfig.euro = (userByteOne & 0b00000001) != 0;
+        globalConfig.gen1Euro = (userByteTwo & 0b00000010) == 0;  // V1 Gen1 only
         globalConfig.kVerifier = (userByteOne & 0b00000010) != 0;
         globalConfig.rearLaser = (userByteOne & 0b00000100) != 0;
         globalConfig.customFreqEnabled = (userByteOne & 0b00001000) != 0;
@@ -985,6 +1106,14 @@ uint8_t* Packet::constructPacket(uint8_t destID, uint8_t sendID, uint8_t packetI
 
 uint8_t* Packet::reqTurnOffMainDisplay(uint8_t mode) {
     uint8_t payloadData[] = {mode, mode};
+    uint8_t payloadLength = sizeof(payloadData) / sizeof(payloadData[0]);
+    Serial.println("Sending reqTurnOffMainDisplay packet");
+    return constructPacket(DEST_V1, REMOTE_SENDER, PACKET_ID_REQTURNOFFMAINDISPLAY, const_cast<uint8_t*>(payloadData), payloadLength, packet);
+}
+
+// reqTurnOffMainDisplay without the BT icon byte, as V1connection sends it to a Gen1.
+uint8_t* Packet::reqTurnOffMainDisplayNoIcon() {
+    uint8_t payloadData[] = {0x01};
     uint8_t payloadLength = sizeof(payloadData) / sizeof(payloadData[0]);
     Serial.println("Sending reqTurnOffMainDisplay packet");
     return constructPacket(DEST_V1, REMOTE_SENDER, PACKET_ID_REQTURNOFFMAINDISPLAY, const_cast<uint8_t*>(payloadData), payloadLength, packet);
