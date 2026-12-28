@@ -332,6 +332,7 @@ document.addEventListener("DOMContentLoaded", function () {
 const LOCKOUT_SETTING_FIELDS = {
     enableLockouts:  { key: 'autoLockoutsEnabled', type: 'bool' },
     setLockoutColor: { key: 'setLockoutColor',     type: 'bool' },
+    learnKa:         { key: 'learnKa',             type: 'bool' },
     minBarThreshold: { key: 'lockoutThreshold',    type: 'int' },
     learnMinutes:    { key: 'lockoutLearnMinutes', type: 'int' },
     learnKeepDays:   { key: 'learnKeepDays',       type: 'int' },

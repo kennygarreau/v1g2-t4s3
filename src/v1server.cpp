@@ -71,6 +71,7 @@ void loadLockoutSettings() {
   if (autoLockoutSettings.forgetPasses < 2 || autoLockoutSettings.forgetPasses > 5) {
     autoLockoutSettings.forgetPasses = 3;
   }
+  autoLockoutSettings.learnKa = preferences.getBool("learnKa", false);
   autoLockoutSettings.bands = preferences.getUChar("lockoutBands", LOCKOUT_BANDS_DEFAULT) & LOCKOUT_BANDS_ALL;
   autoLockoutSettings.freqTolerance = preferences.getInt("freqTolerance", LOCKOUT_FREQ_TOLERANCE_DEFAULT);
   if (!isLockoutFreqTolerance(autoLockoutSettings.freqTolerance)) {

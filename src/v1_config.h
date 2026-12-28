@@ -103,6 +103,7 @@ struct lockoutSettings {
     uint32_t lockoutColor;
     int inactiveTime;   // months: auto lockouts not heard this long are forgotten
     int forgetPasses;   // auto lockouts: quiet passes in a row that forget one
+    bool learnKa;   // auto lockouts: learn Ka as well as X and K (also needs Ka in bands)
     uint8_t bands;  // LOCKOUT_BAND_* bits (lockouts.h): bands that may be locked out
     int freqTolerance;  // MHz either side of a lockout's frequency that still matches (radar bands)
 };

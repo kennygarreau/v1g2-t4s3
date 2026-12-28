@@ -105,7 +105,7 @@
 
                 <fieldset class="form-section">
                     <legend>Auto Lockouts</legend>
-                    <p class="form-note">The display learns sources it hears in the same place on separate trips, and locks them out automatically. Currently X and K only (within the bands above). Sources still being learned do not mute.</p>
+                    <p class="form-note">The display learns sources it hears in the same place on separate trips, and locks them out automatically. X and K, plus Ka if you turn on Learn Ka; never laser. A band must also be ticked in the bands above. Sources still being learned do not mute.</p>
                     <div class="form-grid">
                         <div class="field">
                             <label for="enableLockouts">Enable Auto Lockouts</label>
@@ -123,6 +123,14 @@
                                 <option value="5">5</option>
                             </select>
                             <span class="field-hint">How many separate passes a source needs before it is locked out.</span>
+                        </div>
+                        <div class="field">
+                            <label for="learnKa">Learn Ka</label>
+                            <select id="learnKa" name="learnKa">
+                                <option value="false">No</option>
+                                <option value="true">Yes</option>
+                            </select>
+                            <span class="field-hint">Also learn Ka sources (Ka must be ticked in the bands above). Ka is far more likely to be police radar than X or K, so a learned Ka lockout can mute a real threat; leave this off unless you have a stationary Ka source on a regular route.</span>
                         </div>
                         <div class="field">
                             <label for="learnMinutes">Learning Time</label>

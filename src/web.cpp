@@ -1360,6 +1360,7 @@ void setupWebServer()
         jsonDoc["requiredAlertCount"] = autoLockoutSettings.requiredAlerts;
         jsonDoc["inactiveTime"] = autoLockoutSettings.inactiveTime;
         jsonDoc["quietPassesToForget"] = autoLockoutSettings.forgetPasses;
+        jsonDoc["learnKa"] = autoLockoutSettings.learnKa;
         jsonDoc["lockoutBands"] = autoLockoutSettings.bands;
         jsonDoc["lockoutFreqTolerance"] = autoLockoutSettings.freqTolerance;
 
@@ -1587,6 +1588,11 @@ void setupWebServer()
                 autoLockoutSettings.enable = doc["autoLockoutsEnabled"].as<bool>();
                 Serial.println("autoLockoutsEnabled: " + String(autoLockoutSettings.enable));
                 preferences.putBool("enable", autoLockoutSettings.enable);
+            }
+            if (doc.containsKey("learnKa")) {
+                autoLockoutSettings.learnKa = doc["learnKa"].as<bool>();
+                Serial.printf("learnKa: %d\n", autoLockoutSettings.learnKa);
+                preferences.putBool("learnKa", autoLockoutSettings.learnKa);
             }
             if (doc.containsKey("setLockoutColor")) {
                 autoLockoutSettings.setLockoutColor = doc["setLockoutColor"].as<bool>();

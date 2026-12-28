@@ -21,9 +21,11 @@ constexpr int LOCKOUT_FREQ_TOLERANCES[] = {5, 10, 15, 20};
 constexpr int LOCKOUT_FREQ_TOLERANCE_DEFAULT = 10;
 bool isLockoutFreqTolerance(int mhz);  // one of LOCKOUT_FREQ_TOLERANCES
 
-// Auto lockouts. Bands that are ever learned: never Ka or laser, which are far more likely to be
-// police, whatever lockoutSettings.bands allows for manual lockouts.
+// Auto lockouts. Bands that are learned: X and K, plus Ka if lockoutSettings.learnKa is on (off by
+// default: Ka is far more likely to be police). Never laser. Each also has to be in
+// lockoutSettings.bands.
 constexpr uint8_t LOCKOUT_LEARN_BANDS = LOCKOUT_BAND_X | LOCKOUT_BAND_K;
+uint8_t lockoutLearnBands();  // LOCKOUT_LEARN_BANDS, plus Ka if learnKa, within lockoutSettings.bands
 // Learning Time: the gap after which seeing a source again counts as another pass. 5 minutes is
 // for trying it out.
 constexpr int LOCKOUT_LEARN_MINUTES[] = {5, 60, 120, 240, 480, 720, 1440};
@@ -59,7 +61,7 @@ AddLockoutResult addLockout(const LockoutEntry &entry);
 // first seen somewhere becomes a candidate: a record with active false and entryType auto, which
 // does not mute; counter holds its passes. Seen again in the same place (radius, frequency
 // window) after at least Learning Time without it, it counts another pass; after Required Alerts
-// passes it becomes an active auto lockout. Only X and K, only above 5 mph (8 km/h), and only
+// passes it becomes an active auto lockout. Only lockoutLearnBands(), only above 5 mph (8 km/h), and only
 // while auto lockouts are enabled. Candidates not seen for Keep Learning For (days) are dropped.
 struct LockoutFix;  // below
 void learnLockoutHit(uint8_t band, uint16_t freqMhz, uint8_t strength, int direction,

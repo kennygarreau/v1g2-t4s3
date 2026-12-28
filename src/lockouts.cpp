@@ -344,11 +344,16 @@ static bool dropOldestCandidate() {
     return true;
 }
 
+uint8_t lockoutLearnBands() {
+    const lockoutSettings &cfg = autoLockoutSettings;
+    return cfg.bands & (LOCKOUT_LEARN_BANDS | (cfg.learnKa ? LOCKOUT_BAND_KA : 0));
+}
+
 void learnLockoutHit(uint8_t band, uint16_t freqMhz, uint8_t strength, int direction,
                      const LockoutFix &fix, uint32_t gpsTime) {
     const lockoutSettings &cfg = autoLockoutSettings;
     if (!cfg.enable || !gpsTime) return;
-    if (!(lockoutBandBit(band) & cfg.bands & LOCKOUT_LEARN_BANDS)) return;
+    if (!(lockoutBandBit(band) & lockoutLearnBands())) return;
     if (fix.speed < (settings.unitSystem == IMPERIAL ? 5 : 8)) return;  // stopped: not a pass
 
     const int32_t gapSeconds = cfg.learnMinutes * 60;
