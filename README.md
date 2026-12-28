@@ -87,7 +87,7 @@ Web Files Update arrived in 1.9.1. Coming from an earlier version, either flash 
 2. Under Upload Individual File, upload update.html to `/update.html` and update.js to `/update.js` from the release's data folder, then reload the page.
 3. Web Files Update now appears: install web.tar.
 
-2.0.1 needs both files, in order: firmware.bin first, then web.tar. Its web.tar holds the pages gzipped, which earlier firmware refuses. Going back to an earlier firmware afterwards shows "404 - Page not found" for its home page (`/`); the other pages still load. To fix it, upload index.html to `/index.html` and index2.html to `/index2.html` from the data folder under Upload Individual File.
+2.0.1 and later need both files, in order: firmware.bin first, then web.tar. Its web.tar holds the pages gzipped, which earlier firmware refuses. Going back to an earlier firmware afterwards shows "404 - Page not found" for its home page (`/`); the other pages still load. To fix it, upload index.html to `/index.html` and index2.html to `/index2.html` from the data folder under Upload Individual File.
 
 2.0 changes how lockouts are stored. Lockouts from 1.9.x are converted on the first boot, but older firmware cannot read the new list or its backups: going back to 1.9.x starts with no lockouts. Download a backup from Lockout Backup on the Update page before upgrading if you might go back.
 
